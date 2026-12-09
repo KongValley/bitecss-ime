@@ -1,0 +1,129 @@
+package com.example.android_ime_flutter.ime
+
+import android.content.Context
+import java.util.concurrent.CopyOnWriteArraySet
+
+object ImeSettingsStore {
+    private const val PREFS_NAME = "flutter_ime_prefs"
+    private const val KEY_HEIGHT_MODE = "heightMode"
+    private const val KEY_HAPTIC_ENABLED = "hapticEnabled"
+    private const val KEY_HAPTIC_STRENGTH = "hapticStrength"
+    private const val KEY_SOUND_ENABLED = "soundEnabled"
+    private const val KEY_KEY_ANIMATION_ENABLED = "keyAnimationEnabled"
+    private const val KEY_KEY_PREVIEW_ENABLED = "keyPreviewEnabled"
+    private const val KEY_THEME_MODE = "themeMode"
+    private const val KEY_DEFAULT_LANGUAGE = "defaultLanguage"
+    private const val KEY_LAYOUT_MODE = "layoutMode"
+    private const val KEY_CLIPBOARD_ENABLED = "clipboardEnabled"
+    private const val KEY_BOTTOM_CLIPBOARD_BAR_ENABLED = "bottomClipboardBarEnabled"
+
+    fun interface Listener {
+        fun onSettingsChanged(settings: Map<String, Any>)
+    }
+
+    private val listeners = CopyOnWriteArraySet<Listener>()
+
+    fun addListener(listener: Listener) {
+        listeners.add(listener)
+    }
+
+    fun removeListener(listener: Listener) {
+        listeners.remove(listener)
+    }
+
+    fun load(context: Context): Map<String, Any> {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return mapOf(
+            KEY_HEIGHT_MODE to (prefs.getString(KEY_HEIGHT_MODE, "normal") ?: "normal"),
+            KEY_HAPTIC_ENABLED to prefs.getBoolean(KEY_HAPTIC_ENABLED, true),
+            KEY_HAPTIC_STRENGTH to (prefs.getString(KEY_HAPTIC_STRENGTH, "medium") ?: "medium"),
+            KEY_SOUND_ENABLED to prefs.getBoolean(KEY_SOUND_ENABLED, true),
+            KEY_KEY_ANIMATION_ENABLED to prefs.getBoolean(KEY_KEY_ANIMATION_ENABLED, true),
+            KEY_KEY_PREVIEW_ENABLED to prefs.getBoolean(KEY_KEY_PREVIEW_ENABLED, true),
+            KEY_THEME_MODE to (prefs.getString(KEY_THEME_MODE, "system") ?: "system"),
+            KEY_DEFAULT_LANGUAGE to (prefs.getString(KEY_DEFAULT_LANGUAGE, "zh") ?: "zh"),
+            KEY_LAYOUT_MODE to (prefs.getString(KEY_LAYOUT_MODE, "qwerty") ?: "qwerty"),
+            KEY_CLIPBOARD_ENABLED to prefs.getBoolean(KEY_CLIPBOARD_ENABLED, true),
+            KEY_BOTTOM_CLIPBOARD_BAR_ENABLED to prefs.getBoolean(KEY_BOTTOM_CLIPBOARD_BAR_ENABLED, false),
+        )
+    }
+
+    fun save(context: Context, values: Map<String, Any?>): Map<String, Any> {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val editor = prefs.edit()
+        (values[KEY_HEIGHT_MODE] as? String)?.let {
+            if (it == "compact" || it == "normal" || it == "tall") {
+                editor.putString(KEY_HEIGHT_MODE, it)
+            }
+        }
+        (values[KEY_HAPTIC_ENABLED] as? Boolean)?.let {
+            editor.putBoolean(KEY_HAPTIC_ENABLED, it)
+        }
+        (values[KEY_HAPTIC_STRENGTH] as? String)?.let {
+            if (it == "light" || it == "medium" || it == "strong") {
+                editor.putString(KEY_HAPTIC_STRENGTH, it)
+            }
+        }
+        (values[KEY_SOUND_ENABLED] as? Boolean)?.let {
+            editor.putBoolean(KEY_SOUND_ENABLED, it)
+        }
+        (values[KEY_KEY_ANIMATION_ENABLED] as? Boolean)?.let {
+            editor.putBoolean(KEY_KEY_ANIMATION_ENABLED, it)
+        }
+        (values[KEY_KEY_PREVIEW_ENABLED] as? Boolean)?.let {
+            editor.putBoolean(KEY_KEY_PREVIEW_ENABLED, it)
+        }
+        (values[KEY_THEME_MODE] as? String)?.let {
+            if (it == "system" || it == "light" || it == "dark") {
+                editor.putString(KEY_THEME_MODE, it)
+            }
+        }
+        (values[KEY_DEFAULT_LANGUAGE] as? String)?.let {
+            if (it == "zh" || it == "en") {
+                editor.putString(KEY_DEFAULT_LANGUAGE, it)
+            }
+        }
+        (values[KEY_LAYOUT_MODE] as? String)?.let {
+            if (it == "qwerty" || it == "nineKey") {
+                editor.putString(KEY_LAYOUT_MODE, it)
+            }
+        }
+        (values[KEY_CLIPBOARD_ENABLED] as? Boolean)?.let {
+            editor.putBoolean(KEY_CLIPBOARD_ENABLED, it)
+        }
+        (values[KEY_BOTTOM_CLIPBOARD_BAR_ENABLED] as? Boolean)?.let {
+            editor.putBoolean(KEY_BOTTOM_CLIPBOARD_BAR_ENABLED, it)
+        }
+        editor.apply()
+
+        val updated = load(context)
+        listeners.forEach { it.onSettingsChanged(updated) }
+        return updated
+    }
+
+    fun keyboardHeightDp(
+        heightMode: String,
+        isLandscape: Boolean,
+        bottomClipboardBarEnabled: Boolean = false,
+    ): Int {
+        val extraBottom = if (bottomClipboardBarEnabled) {
+            if (isLandscape) 34 else 40
+        } else {
+            0
+        }
+        val base = if (isLandscape) {
+            when (heightMode) {
+                "compact" -> 236
+                "tall" -> 276
+                else -> 256
+            }
+        } else {
+            when (heightMode) {
+                "compact" -> 274
+                "tall" -> 326
+                else -> 298
+            }
+        }
+        return base + extraBottom
+    }
+}

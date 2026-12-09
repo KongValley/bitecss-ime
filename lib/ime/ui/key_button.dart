@@ -1,0 +1,613 @@
+import 'dart:async';
+import 'dart:math' as math;
+import 'dart:ui' show lerpDouble;
+
+import 'package:flutter/material.dart';
+
+import 'ime_theme.dart';
+
+typedef KeyPreviewShowCallback = void Function(
+  Rect rect,
+  String label, {
+  bool isAccent,
+});
+
+/// Material families used by the keyboard so every cap shares one recipe.
+enum ImeKeyKind {
+  /// Character keys (letters, digits, symbols): raised cap with a soft shadow.
+  normal,
+
+  /// Function keys (Shift, backspace, `?123`, ...): flat tinted cap.
+  function,
+
+  /// The single saturated primary action key with a coloured glow.
+  accent,
+}
+
+/// Builds a [KeyButton] with the fill / border / shadow / glow recipe of [kind].
+///
+/// Keeping this in one place guarantees that caps of the same family always
+/// share the same tactile and visual response in both light and dark themes.
+/// Default inset around a key cap: 3dp on each side, so neighbouring caps
+/// sit 6dp apart. The two letter boards pass a tighter inset of their own.
+const EdgeInsets kImeKeyMargin =
+    EdgeInsets.symmetric(horizontal: 3, vertical: 4.5);
+
+KeyButton buildImeKey({
+  Key? key,
+  required ImeKeyboardTheme theme,
+  required ImeKeyKind kind,
+  required VoidCallback onTap,
+  required Widget child,
+  String? hintLabel,
+  Color? hintColor,
+  bool hintLeading = false,
+  String? previewLabel,
+  String? longPressPreviewLabel,
+  VoidCallback? onPressDown,
+  VoidCallback? onRepeat,
+  VoidCallback? onLongPress,
+  VoidCallback? onLongPressFeedback,
+  KeyPreviewShowCallback? onPreviewShow,
+  VoidCallback? onPreviewHide,
+  bool autoRepeat = false,
+  ValueChanged<int>? onHorizontalScrubStep,
+  ValueChanged<bool>? onScrubStateChanged,
+  bool animateFeedback = true,
+  bool highlighted = false,
+  double borderRadius = ImeKeyboardTheme.keyRadius,
+  EdgeInsetsGeometry margin = kImeKeyMargin,
+}) {
+  final background = switch (kind) {
+    ImeKeyKind.normal => theme.keyBg,
+    ImeKeyKind.function => theme.functionKeyBg,
+    ImeKeyKind.accent => theme.accentKeyBg,
+  };
+  final pressed = switch (kind) {
+    ImeKeyKind.normal => theme.keyPressedBg,
+    ImeKeyKind.function => theme.functionKeyPressedBg,
+    ImeKeyKind.accent => theme.accentKeyPressedBg,
+  };
+  final foreground = switch (kind) {
+    ImeKeyKind.normal => theme.keyFg,
+    ImeKeyKind.function => theme.keyFg,
+    ImeKeyKind.accent => theme.accentKeyFg,
+  };
+  final border = highlighted
+      ? theme.accentKeyBg
+      : switch (kind) {
+          ImeKeyKind.normal => theme.keyBorder,
+          ImeKeyKind.function => theme.functionKeyBorder,
+          ImeKeyKind.accent => theme.accentKeyBorder,
+        };
+  final pressedBorder = highlighted
+      ? theme.accentKeyBg
+      : switch (kind) {
+          ImeKeyKind.normal => theme.keyPressedBorder,
+          ImeKeyKind.function => theme.functionKeyPressedBorder,
+          ImeKeyKind.accent => theme.accentKeyBorder,
+        };
+  final ripple = switch (kind) {
+    ImeKeyKind.normal => theme.keyRipple,
+    ImeKeyKind.function => theme.functionKeyRipple,
+    ImeKeyKind.accent => theme.accentKeyRipple,
+  };
+
+  return KeyButton(
+    key: key,
+    backgroundColor: background,
+    pressedColor: pressed,
+    foregroundColor: foreground,
+    // Only character caps are raised; function caps stay flat and the accent
+    // cap carries a coloured glow instead of a neutral shadow.
+    shadowColor: kind == ImeKeyKind.normal ? theme.keyShadow : Colors.transparent,
+    borderColor: border,
+    pressedBorderColor: pressedBorder,
+    rippleColor: ripple,
+    glowColor: kind == ImeKeyKind.accent ? theme.accentKeyGlow : null,
+    onTap: onTap,
+    onPressDown: onPressDown,
+    onRepeat: onRepeat,
+    hintLabel: hintLabel,
+    hintColor: hintColor,
+    hintLeading: hintLeading,
+    previewLabel: previewLabel,
+    longPressPreviewLabel: longPressPreviewLabel,
+    onLongPress: onLongPress,
+    onLongPressFeedback: onLongPressFeedback,
+    onPreviewShow: onPreviewShow,
+    onPreviewHide: onPreviewHide,
+    autoRepeat: autoRepeat,
+    onHorizontalScrubStep: onHorizontalScrubStep,
+    onScrubStateChanged: onScrubStateChanged,
+    animateFeedback: animateFeedback,
+    borderRadius:
+        kind == ImeKeyKind.accent ? ImeKeyboardTheme.accentKeyRadius : borderRadius,
+    margin: margin,
+    pressedScale: kind == ImeKeyKind.accent ? 0.965 : 0.955,
+    pressedTranslateY: kind == ImeKeyKind.normal ? 1.0 : 0.0,
+    child: child,
+  );
+}
+
+class KeyButton extends StatefulWidget {
+  const KeyButton({
+    super.key,
+    required this.backgroundColor,
+    required this.pressedColor,
+    required this.foregroundColor,
+    required this.shadowColor,
+    required this.onTap,
+    required this.child,
+    this.onPressDown,
+    this.onRepeat,
+    this.hintLabel,
+    this.hintColor,
+    this.hintLeading = false,
+    this.previewLabel,
+    this.longPressPreviewLabel,
+    this.onLongPress,
+    this.onLongPressFeedback,
+    this.onPreviewShow,
+    this.onPreviewHide,
+    this.autoRepeat = false,
+    this.onHorizontalScrubStep,
+    this.onScrubStateChanged,
+    this.animateFeedback = true,
+    this.borderRadius = ImeKeyboardTheme.keyRadius,
+    this.margin = kImeKeyMargin,
+    this.borderColor = Colors.transparent,
+    this.pressedBorderColor = Colors.transparent,
+    this.rippleColor = Colors.transparent,
+    this.glowColor,
+    this.pressedScale = 0.955,
+    this.pressedTranslateY = 1.0,
+    this.feedbackDuration = const Duration(milliseconds: 120),
+  });
+
+  final Color backgroundColor;
+  final Color pressedColor;
+  final Color foregroundColor;
+  final Color shadowColor;
+  final VoidCallback onTap;
+
+  /// Called immediately on pointer down so haptic / audio feedback has zero delay.
+  final VoidCallback? onPressDown;
+
+  /// Called on each auto-repeat tick after the initial press.
+  final VoidCallback? onRepeat;
+  final Widget child;
+  final String? hintLabel;
+  final Color? hintColor;
+
+  /// Draws the hint in the top-leading corner instead of top-trailing.
+  final bool hintLeading;
+  final String? previewLabel;
+
+  /// Alternate label displayed in the floating bubble once long-press fires.
+  final String? longPressPreviewLabel;
+  final VoidCallback? onLongPress;
+  final VoidCallback? onLongPressFeedback;
+  final KeyPreviewShowCallback? onPreviewShow;
+  final VoidCallback? onPreviewHide;
+  final bool autoRepeat;
+  final ValueChanged<int>? onHorizontalScrubStep;
+  final ValueChanged<bool>? onScrubStateChanged;
+
+  /// Whether scale, vertical sink, and touch glow animations are active.
+  final bool animateFeedback;
+  final double borderRadius;
+  final EdgeInsetsGeometry margin;
+
+  /// Outline drawn inside the cap.
+  final Color borderColor;
+
+  /// Highlighted outline while the cap is pressed.
+  final Color pressedBorderColor;
+
+  /// Touch glow colour emitted from the pointer contact point.
+  final Color rippleColor;
+
+  /// Optional coloured glow under the cap (used by the accent key).
+  final Color? glowColor;
+
+  /// Scale applied while the pointer is down.
+  final double pressedScale;
+
+  /// Subtle downward travel in logical pixels while the pointer is down.
+  final double pressedTranslateY;
+
+  /// Duration of the release spring-back.
+  final Duration feedbackDuration;
+
+  @override
+  State<KeyButton> createState() => _KeyButtonState();
+}
+
+class _KeyButtonState extends State<KeyButton> with TickerProviderStateMixin {
+  final GlobalKey _keyBounds = GlobalKey();
+
+  late final AnimationController _pressController;
+  late final AnimationController _rippleController;
+
+  int? _activePointer;
+  bool _isPressed = false;
+  bool _longPressTriggered = false;
+  bool _scrubbing = false;
+  Offset? _downPosition;
+  Offset? _tapLocalPosition;
+  double _accumulatedDx = 0;
+
+  Timer? _longPressTimer;
+  Timer? _repeatTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _pressController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 24),
+      reverseDuration: widget.feedbackDuration,
+    );
+    _rippleController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 240),
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant KeyButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.feedbackDuration != widget.feedbackDuration) {
+      _pressController.reverseDuration = widget.feedbackDuration;
+    }
+    if (!widget.animateFeedback && oldWidget.animateFeedback) {
+      _rippleController.reset();
+      _pressController.value = _isPressed ? 1.0 : 0.0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _cancelTimers();
+    _pressController.dispose();
+    _rippleController.dispose();
+    super.dispose();
+  }
+
+  void _cancelTimers() {
+    _longPressTimer?.cancel();
+    _longPressTimer = null;
+    _repeatTimer?.cancel();
+    _repeatTimer = null;
+  }
+
+  void _showPreview({String? overrideLabel, bool isAccent = false}) {
+    final label = overrideLabel ?? widget.previewLabel;
+    final callback = widget.onPreviewShow;
+    if (label == null || callback == null) return;
+    final box = _keyBounds.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return;
+    final topLeft = box.localToGlobal(Offset.zero);
+    callback(topLeft & box.size, label, isAccent: isAccent);
+  }
+
+  void _hidePreview() {
+    widget.onPreviewHide?.call();
+  }
+
+  void _triggerVisualPulse() {
+    if (!widget.animateFeedback) return;
+    _rippleController.forward(from: 0.0);
+  }
+
+  void _handlePointerDown(PointerDownEvent event) {
+    if (_activePointer != null) return;
+    _activePointer = event.pointer;
+    _downPosition = event.position;
+    _tapLocalPosition = event.localPosition;
+    _accumulatedDx = 0;
+    _longPressTriggered = false;
+    _scrubbing = false;
+    _isPressed = true;
+
+    if (widget.animateFeedback) {
+      // Snap down fast so even a 25ms rapid tap reaches full visual feedback.
+      _pressController.animateTo(
+        1.0,
+        duration: const Duration(milliseconds: 22),
+        curve: Curves.easeOutQuad,
+      );
+      _triggerVisualPulse();
+    } else {
+      _pressController.value = 1.0;
+    }
+
+    widget.onPressDown?.call();
+    _showPreview();
+
+    if (widget.autoRepeat) {
+      widget.onTap();
+      _longPressTimer = Timer(const Duration(milliseconds: 380), () {
+        if (!mounted || _activePointer == null) return;
+        _repeatTimer = Timer.periodic(const Duration(milliseconds: 55), (_) {
+          if (!mounted || _activePointer == null) return;
+          _triggerVisualPulse();
+          widget.onRepeat?.call();
+          widget.onTap();
+        });
+      });
+    } else if (widget.onLongPress != null) {
+      _longPressTimer = Timer(const Duration(milliseconds: 380), () {
+        if (!mounted || _activePointer == null || _scrubbing) return;
+        _longPressTriggered = true;
+        _triggerVisualPulse();
+        widget.onLongPressFeedback?.call();
+        if (widget.longPressPreviewLabel != null) {
+          _showPreview(
+            overrideLabel: widget.longPressPreviewLabel,
+            isAccent: true,
+          );
+        }
+        widget.onLongPress!.call();
+      });
+    }
+  }
+
+  void _handlePointerMove(PointerMoveEvent event) {
+    if (event.pointer != _activePointer) return;
+    final scrub = widget.onHorizontalScrubStep;
+    final start = _downPosition;
+    if (scrub == null || start == null) return;
+
+    final totalDx = event.position.dx - start.dx;
+    if (!_scrubbing && totalDx.abs() >= 18) {
+      _scrubbing = true;
+      _longPressTimer?.cancel();
+      _hidePreview();
+      widget.onScrubStateChanged?.call(true);
+    }
+
+    if (_scrubbing) {
+      _accumulatedDx += event.delta.dx;
+      const stepPx = 12.0;
+      if (_accumulatedDx.abs() >= stepPx) {
+        final steps = (_accumulatedDx / stepPx).truncate();
+        if (steps != 0) {
+          _accumulatedDx -= steps * stepPx;
+          scrub(steps);
+        }
+      }
+    }
+  }
+
+  void _handlePointerUp(PointerUpEvent event) {
+    if (event.pointer != _activePointer) return;
+    final shouldTap =
+        !widget.autoRepeat && !_longPressTriggered && !_scrubbing;
+    _resetPointerState();
+    if (shouldTap) {
+      widget.onTap();
+    }
+  }
+
+  void _handlePointerCancel(PointerCancelEvent event) {
+    if (event.pointer != _activePointer) return;
+    _resetPointerState();
+  }
+
+  void _resetPointerState() {
+    final wasScrubbing = _scrubbing;
+    _cancelTimers();
+    _activePointer = null;
+    _downPosition = null;
+    _longPressTriggered = false;
+    _scrubbing = false;
+    _hidePreview();
+    if (wasScrubbing) {
+      widget.onScrubStateChanged?.call(false);
+    }
+    if (_isPressed && mounted) {
+      _isPressed = false;
+      if (widget.animateFeedback) {
+        // Ensure a brief tap still shows a crisp release trail.
+        if (_pressController.value < 0.85) {
+          _pressController.value = 0.85;
+        }
+        _pressController.animateBack(
+          0.0,
+          duration: widget.feedbackDuration,
+          curve: Curves.easeOutCubic,
+        );
+      } else {
+        _pressController.value = 0.0;
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final radius = BorderRadius.circular(widget.borderRadius);
+    final innerRadius =
+        BorderRadius.circular((widget.borderRadius - 1.0).clamp(0.0, 100.0));
+
+    final keyContent = Stack(
+      fit: StackFit.expand,
+      children: [
+        Center(
+          child: DefaultTextStyle.merge(
+            style: TextStyle(color: widget.foregroundColor),
+            child: IconTheme.merge(
+              data: IconThemeData(color: widget.foregroundColor),
+              child: widget.child,
+            ),
+          ),
+        ),
+        if (widget.hintLabel != null)
+          Positioned(
+            top: 4.5,
+            left: widget.hintLeading ? 7 : null,
+            right: widget.hintLeading ? null : 6.5,
+            child: Text(
+              widget.hintLabel!,
+              style: TextStyle(
+                fontSize: 10.5,
+                height: 1.0,
+                fontWeight: FontWeight.w600,
+                color: widget.hintColor ??
+                    widget.foregroundColor.withValues(alpha: 0.55),
+              ),
+            ),
+          ),
+      ],
+    );
+
+    // Raw pointer events only: no gesture arena, no tap recogniser delay.
+    return Listener(
+      behavior: HitTestBehavior.opaque,
+      onPointerDown: _handlePointerDown,
+      onPointerMove: _handlePointerMove,
+      onPointerUp: _handlePointerUp,
+      onPointerCancel: _handlePointerCancel,
+      child: SizedBox.expand(
+        key: _keyBounds,
+        child: AnimatedBuilder(
+          animation: Listenable.merge([_pressController, _rippleController]),
+          child: keyContent,
+          builder: (context, child) {
+            final pressT = _pressController.value;
+            final rippleT = _rippleController.value;
+            final animated = widget.animateFeedback;
+
+            final scale =
+                animated ? lerpDouble(1.0, widget.pressedScale, pressT)! : 1.0;
+            final translateY = animated
+                ? lerpDouble(0.0, widget.pressedTranslateY, pressT)!
+                : 0.0;
+            final fill =
+                Color.lerp(widget.backgroundColor, widget.pressedColor, pressT)!;
+            final border = Color.lerp(
+              widget.borderColor,
+              widget.pressedBorderColor.a > 0
+                  ? widget.pressedBorderColor
+                  : widget.borderColor,
+              pressT,
+            )!;
+            final borderWidth = lerpDouble(1.0, 1.2, pressT)!;
+
+            // A pressed cap settles into the board as its shadow eases out.
+            final shadowFactor = (1.0 - pressT).clamp(0.0, 1.0);
+            final glow = widget.glowColor;
+            final shadows = <BoxShadow>[
+              if (shadowFactor > 0.02 && widget.shadowColor.a > 0)
+                BoxShadow(
+                  color: widget.shadowColor
+                      .withValues(alpha: widget.shadowColor.a * shadowFactor),
+                  offset: Offset(0, 1.5 * shadowFactor),
+                  blurRadius: 3 * shadowFactor,
+                ),
+              if (shadowFactor > 0.02 && glow != null)
+                BoxShadow(
+                  color: glow.withValues(alpha: glow.a * shadowFactor),
+                  offset: Offset(0, 5 * shadowFactor),
+                  blurRadius: 12 * shadowFactor,
+                  spreadRadius: -4,
+                ),
+            ];
+
+            final showRipple = animated &&
+                widget.rippleColor.a > 0 &&
+                rippleT > 0.0 &&
+                rippleT < 1.0;
+
+            return Transform.translate(
+              offset: Offset(0, translateY),
+              child: Transform.scale(
+                scale: scale,
+                child: Container(
+                  width: double.infinity,
+                  height: double.infinity,
+                  margin: widget.margin,
+                  decoration: BoxDecoration(
+                    color: fill,
+                    borderRadius: radius,
+                    border: Border.all(color: border, width: borderWidth),
+                    boxShadow: shadows,
+                  ),
+                  child: ClipRRect(
+                    borderRadius: innerRadius,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        if (showRipple)
+                          IgnorePointer(
+                            child: CustomPaint(
+                              painter: _KeyPressGlowPainter(
+                                progress: rippleT,
+                                origin: _tapLocalPosition,
+                                color: widget.rippleColor,
+                              ),
+                            ),
+                          ),
+                        child!,
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+/// Soft radial glow that blooms from the touch point and fades out.
+class _KeyPressGlowPainter extends CustomPainter {
+  const _KeyPressGlowPainter({
+    required this.progress,
+    required this.origin,
+    required this.color,
+  });
+
+  final double progress;
+  final Offset? origin;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final eased = Curves.easeOutCubic.transform(progress);
+    final fade = (1.0 - Curves.easeInQuad.transform(progress)).clamp(0.0, 1.0);
+    if (fade <= 0.005) return;
+
+    final center = origin != null
+        ? Offset(
+            origin!.dx.clamp(0.0, size.width),
+            origin!.dy.clamp(0.0, size.height),
+          )
+        : Offset(size.width / 2, size.height / 2);
+
+    final maxRadius =
+        math.sqrt(size.width * size.width + size.height * size.height) * 0.8;
+    final radius = lerpDouble(maxRadius * 0.2, maxRadius, eased)!;
+
+    final paint = Paint()
+      ..shader = RadialGradient(
+        colors: [
+          color.withValues(alpha: color.a * fade),
+          color.withValues(alpha: color.a * fade * 0.4),
+          color.withValues(alpha: 0),
+        ],
+        stops: const [0.0, 0.6, 1.0],
+      ).createShader(Rect.fromCircle(center: center, radius: radius));
+    canvas.drawCircle(center, radius, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _KeyPressGlowPainter oldDelegate) {
+    return oldDelegate.progress != progress ||
+        oldDelegate.origin != origin ||
+        oldDelegate.color != color;
+  }
+}
