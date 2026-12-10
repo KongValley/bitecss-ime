@@ -12,6 +12,7 @@ object ImeSettingsStore {
     private const val KEY_KEY_ANIMATION_ENABLED = "keyAnimationEnabled"
     private const val KEY_KEY_PREVIEW_ENABLED = "keyPreviewEnabled"
     private const val KEY_THEME_MODE = "themeMode"
+    private const val KEY_SKIN = "skin"
     private const val KEY_DEFAULT_LANGUAGE = "defaultLanguage"
     private const val KEY_LAYOUT_MODE = "layoutMode"
     private const val KEY_CLIPBOARD_ENABLED = "clipboardEnabled"
@@ -41,6 +42,7 @@ object ImeSettingsStore {
             KEY_KEY_ANIMATION_ENABLED to prefs.getBoolean(KEY_KEY_ANIMATION_ENABLED, true),
             KEY_KEY_PREVIEW_ENABLED to prefs.getBoolean(KEY_KEY_PREVIEW_ENABLED, true),
             KEY_THEME_MODE to (prefs.getString(KEY_THEME_MODE, "system") ?: "system"),
+            KEY_SKIN to (prefs.getString(KEY_SKIN, "classic") ?: "classic"),
             KEY_DEFAULT_LANGUAGE to (prefs.getString(KEY_DEFAULT_LANGUAGE, "zh") ?: "zh"),
             KEY_LAYOUT_MODE to (prefs.getString(KEY_LAYOUT_MODE, "qwerty") ?: "qwerty"),
             KEY_CLIPBOARD_ENABLED to prefs.getBoolean(KEY_CLIPBOARD_ENABLED, true),
@@ -76,6 +78,11 @@ object ImeSettingsStore {
         (values[KEY_THEME_MODE] as? String)?.let {
             if (it == "system" || it == "light" || it == "dark") {
                 editor.putString(KEY_THEME_MODE, it)
+            }
+        }
+        (values[KEY_SKIN] as? String)?.let {
+            if (it == "classic" || it == "pixel") {
+                editor.putString(KEY_SKIN, it)
             }
         }
         (values[KEY_DEFAULT_LANGUAGE] as? String)?.let {

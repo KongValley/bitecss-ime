@@ -11,6 +11,9 @@ Future<void> loadPreviewFonts() async {
     'C:/Windows/Fonts/simhei.ttf',
     'C:/Windows/Fonts/Deng.ttf',
   ]);
+  await _loadFontFamily('DepartureMono', const [
+    'assets/fonts/DepartureMono-Regular.otf',
+  ]);
   await _loadFont('Segoe UI Emoji', const [
     'C:/Windows/Fonts/seguiemj.ttf',
   ]);
@@ -39,5 +42,20 @@ Future<void> _loadFont(String family, List<String> candidates) async {
       ..addFont(Future.value(ByteData.sublistView(bytes)));
     await loader.load();
     return;
+  }
+}
+
+Future<void> _loadFontFamily(String family, List<String> paths) async {
+  final loader = FontLoader(family);
+  var added = false;
+  for (final path in paths) {
+    final file = File(path);
+    if (!file.existsSync()) continue;
+    final bytes = await file.readAsBytes();
+    loader.addFont(Future.value(ByteData.sublistView(bytes)));
+    added = true;
+  }
+  if (added) {
+    await loader.load();
   }
 }

@@ -24,15 +24,15 @@ enum ImeKeyKind {
   accent,
 }
 
-/// Builds a [KeyButton] with the fill / border / shadow / glow recipe of [kind].
-///
-/// Keeping this in one place guarantees that caps of the same family always
-/// share the same tactile and visual response in both light and dark themes.
 /// Default inset around a key cap: 3dp on each side, so neighbouring caps
 /// sit 6dp apart. The two letter boards pass a tighter inset of their own.
 const EdgeInsets kImeKeyMargin =
     EdgeInsets.symmetric(horizontal: 3, vertical: 4.5);
 
+/// Builds a [KeyButton] with the fill / border / shadow / glow recipe of [kind].
+///
+/// Keeping this in one place guarantees that caps of the same family always
+/// share the same tactile and visual response across every skin and brightness.
 KeyButton buildImeKey({
   Key? key,
   required ImeKeyboardTheme theme,
@@ -55,7 +55,7 @@ KeyButton buildImeKey({
   ValueChanged<bool>? onScrubStateChanged,
   bool animateFeedback = true,
   bool highlighted = false,
-  double borderRadius = ImeKeyboardTheme.keyRadius,
+  double? borderRadius,
   EdgeInsetsGeometry margin = kImeKeyMargin,
 }) {
   final background = switch (kind) {
@@ -92,19 +92,41 @@ KeyButton buildImeKey({
     ImeKeyKind.function => theme.functionKeyRipple,
     ImeKeyKind.accent => theme.accentKeyRipple,
   };
+  final highlight = switch (kind) {
+    ImeKeyKind.normal => theme.keyHighlight,
+    ImeKeyKind.function => theme.functionKeyHighlight,
+    ImeKeyKind.accent => theme.accentKeyHighlight,
+  };
+  final shade = switch (kind) {
+    ImeKeyKind.normal => theme.keyShade,
+    ImeKeyKind.function => theme.functionKeyShade,
+    ImeKeyKind.accent => theme.accentKeyShade,
+  };
+
+  final resolvedRadius = borderRadius ??
+      (kind == ImeKeyKind.accent
+          ? theme.accentKeyBorderRadius
+          : theme.keyBorderRadius);
 
   return KeyButton(
     key: key,
     backgroundColor: background,
     pressedColor: pressed,
     foregroundColor: foreground,
-    // Only character caps are raised; function caps stay flat and the accent
-    // cap carries a coloured glow instead of a neutral shadow.
-    shadowColor: kind == ImeKeyKind.normal ? theme.keyShadow : Colors.transparent,
+    shadowColor: theme.hardKeyShadow
+        ? theme.keyShadow
+        : (kind == ImeKeyKind.normal ? theme.keyShadow : Colors.transparent),
     borderColor: border,
     pressedBorderColor: pressedBorder,
+    borderWidth: theme.keyBorderWidth,
+    hardShadow: theme.hardKeyShadow,
+    highlightColor: highlight,
+    shadeColor: shade,
+    fontFamily: theme.keyFontFamily,
     rippleColor: ripple,
-    glowColor: kind == ImeKeyKind.accent ? theme.accentKeyGlow : null,
+    glowColor: !theme.hardKeyShadow && kind == ImeKeyKind.accent
+        ? theme.accentKeyGlow
+        : null,
     onTap: onTap,
     onPressDown: onPressDown,
     onRepeat: onRepeat,
@@ -121,11 +143,14 @@ KeyButton buildImeKey({
     onHorizontalScrubStep: onHorizontalScrubStep,
     onScrubStateChanged: onScrubStateChanged,
     animateFeedback: animateFeedback,
-    borderRadius:
-        kind == ImeKeyKind.accent ? ImeKeyboardTheme.accentKeyRadius : borderRadius,
+    borderRadius: resolvedRadius,
     margin: margin,
-    pressedScale: kind == ImeKeyKind.accent ? 0.965 : 0.955,
-    pressedTranslateY: kind == ImeKeyKind.normal ? 1.0 : 0.0,
+    pressedScale: theme.hardKeyShadow
+        ? 1.0
+        : (kind == ImeKeyKind.accent ? 0.965 : 0.955),
+    pressedTranslateY: theme.hardKeyShadow
+        ? 2.0
+        : (kind == ImeKeyKind.normal ? 1.0 : 0.0),
     child: child,
   );
 }
@@ -158,6 +183,11 @@ class KeyButton extends StatefulWidget {
     this.margin = kImeKeyMargin,
     this.borderColor = Colors.transparent,
     this.pressedBorderColor = Colors.transparent,
+    this.borderWidth = 1.0,
+    this.hardShadow = false,
+    this.highlightColor = Colors.transparent,
+    this.shadeColor = Colors.transparent,
+    this.fontFamily,
     this.rippleColor = Colors.transparent,
     this.glowColor,
     this.pressedScale = 0.955,
@@ -204,6 +234,21 @@ class KeyButton extends StatefulWidget {
 
   /// Highlighted outline while the cap is pressed.
   final Color pressedBorderColor;
+
+  /// Stroke width of the cap outline.
+  final double borderWidth;
+
+  /// When true, renders a crisp zero-blur pixel ledge shadow instead of blur.
+  final bool hardShadow;
+
+  /// Optional 2px top/left inner highlight colour for pixel-bevel caps.
+  final Color highlightColor;
+
+  /// Optional 2px bottom/right inner shade colour for pixel-bevel caps.
+  final Color shadeColor;
+
+  /// Optional font family merged into key labels.
+  final String? fontFamily;
 
   /// Touch glow colour emitted from the pointer contact point.
   final Color rippleColor;
@@ -297,7 +342,7 @@ class _KeyButtonState extends State<KeyButton> with TickerProviderStateMixin {
   }
 
   void _triggerVisualPulse() {
-    if (!widget.animateFeedback) return;
+    if (!widget.animateFeedback || widget.rippleColor.a <= 0) return;
     _rippleController.forward(from: 0.0);
   }
 
@@ -428,15 +473,20 @@ class _KeyButtonState extends State<KeyButton> with TickerProviderStateMixin {
   @override
   Widget build(BuildContext context) {
     final radius = BorderRadius.circular(widget.borderRadius);
-    final innerRadius =
-        BorderRadius.circular((widget.borderRadius - 1.0).clamp(0.0, 100.0));
+    final innerRadius = BorderRadius.circular(
+      (widget.borderRadius - widget.borderWidth).clamp(0.0, 100.0),
+    );
+    final hasBevel = widget.highlightColor.a > 0 || widget.shadeColor.a > 0;
 
     final keyContent = Stack(
       fit: StackFit.expand,
       children: [
         Center(
           child: DefaultTextStyle.merge(
-            style: TextStyle(color: widget.foregroundColor),
+            style: TextStyle(
+              color: widget.foregroundColor,
+              fontFamily: widget.fontFamily,
+            ),
             child: IconTheme.merge(
               data: IconThemeData(color: widget.foregroundColor),
               child: widget.child,
@@ -445,15 +495,17 @@ class _KeyButtonState extends State<KeyButton> with TickerProviderStateMixin {
         ),
         if (widget.hintLabel != null)
           Positioned(
-            top: 4.5,
-            left: widget.hintLeading ? 7 : null,
-            right: widget.hintLeading ? null : 6.5,
+            top: widget.hardShadow ? 3.5 : 4.5,
+            left: widget.hintLeading ? 6 : null,
+            right: widget.hintLeading ? null : 5.5,
             child: Text(
               widget.hintLabel!,
               style: TextStyle(
-                fontSize: 10.5,
+                fontSize: widget.hardShadow ? 10.5 : 10.5,
                 height: 1.0,
-                fontWeight: FontWeight.w600,
+                fontWeight:
+                    widget.hardShadow ? FontWeight.w500 : FontWeight.w600,
+                fontFamily: widget.fontFamily,
                 color: widget.hintColor ??
                     widget.foregroundColor.withValues(alpha: 0.55),
               ),
@@ -483,7 +535,7 @@ class _KeyButtonState extends State<KeyButton> with TickerProviderStateMixin {
                 animated ? lerpDouble(1.0, widget.pressedScale, pressT)! : 1.0;
             final translateY = animated
                 ? lerpDouble(0.0, widget.pressedTranslateY, pressT)!
-                : 0.0;
+                : (pressT > 0.5 ? widget.pressedTranslateY : 0.0);
             final fill =
                 Color.lerp(widget.backgroundColor, widget.pressedColor, pressT)!;
             final border = Color.lerp(
@@ -493,26 +545,37 @@ class _KeyButtonState extends State<KeyButton> with TickerProviderStateMixin {
                   : widget.borderColor,
               pressT,
             )!;
-            final borderWidth = lerpDouble(1.0, 1.2, pressT)!;
+            final borderWidth = widget.hardShadow
+                ? widget.borderWidth
+                : lerpDouble(widget.borderWidth, widget.borderWidth + 0.2, pressT)!;
 
             // A pressed cap settles into the board as its shadow eases out.
             final shadowFactor = (1.0 - pressT).clamp(0.0, 1.0);
             final glow = widget.glowColor;
             final shadows = <BoxShadow>[
-              if (shadowFactor > 0.02 && widget.shadowColor.a > 0)
-                BoxShadow(
-                  color: widget.shadowColor
-                      .withValues(alpha: widget.shadowColor.a * shadowFactor),
-                  offset: Offset(0, 1.5 * shadowFactor),
-                  blurRadius: 3 * shadowFactor,
-                ),
-              if (shadowFactor > 0.02 && glow != null)
-                BoxShadow(
-                  color: glow.withValues(alpha: glow.a * shadowFactor),
-                  offset: Offset(0, 5 * shadowFactor),
-                  blurRadius: 12 * shadowFactor,
-                  spreadRadius: -4,
-                ),
+              if (widget.hardShadow) ...[
+                if (shadowFactor > 0.08 && widget.shadowColor.a > 0)
+                  BoxShadow(
+                    color: widget.shadowColor,
+                    offset: Offset(0, (2.4 * shadowFactor).clamp(0.5, 2.4)),
+                    blurRadius: 0,
+                  ),
+              ] else ...[
+                if (shadowFactor > 0.02 && widget.shadowColor.a > 0)
+                  BoxShadow(
+                    color: widget.shadowColor
+                        .withValues(alpha: widget.shadowColor.a * shadowFactor),
+                    offset: Offset(0, 1.5 * shadowFactor),
+                    blurRadius: 3 * shadowFactor,
+                  ),
+                if (shadowFactor > 0.02 && glow != null)
+                  BoxShadow(
+                    color: glow.withValues(alpha: glow.a * shadowFactor),
+                    offset: Offset(0, 5 * shadowFactor),
+                    blurRadius: 12 * shadowFactor,
+                    spreadRadius: -4,
+                  ),
+              ],
             ];
 
             final showRipple = animated &&
@@ -539,6 +602,16 @@ class _KeyButtonState extends State<KeyButton> with TickerProviderStateMixin {
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
+                        if (hasBevel)
+                          IgnorePointer(
+                            child: CustomPaint(
+                              painter: _PixelBevelPainter(
+                                highlight: widget.highlightColor,
+                                shade: widget.shadeColor,
+                                pressed: pressT > 0.45,
+                              ),
+                            ),
+                          ),
                         if (showRipple)
                           IgnorePointer(
                             child: CustomPaint(
@@ -560,6 +633,53 @@ class _KeyButtonState extends State<KeyButton> with TickerProviderStateMixin {
         ),
       ),
     );
+  }
+}
+
+/// Crisp 2px pixel-art inner bevel (top/left highlight, bottom/right shade)
+/// that flattens/inverts when the key cap is depressed.
+class _PixelBevelPainter extends CustomPainter {
+  const _PixelBevelPainter({
+    required this.highlight,
+    required this.shade,
+    required this.pressed,
+  });
+
+  final Color highlight;
+  final Color shade;
+  final bool pressed;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const bevel = 2.0;
+    if (size.width <= bevel * 2 || size.height <= bevel * 2) return;
+
+    final topLeftColor = pressed ? shade : highlight;
+    final bottomRightColor = pressed ? Colors.transparent : shade;
+
+    if (topLeftColor.a > 0) {
+      final paint = Paint()..color = topLeftColor;
+      canvas.drawRect(Rect.fromLTWH(0, 0, size.width, bevel), paint);
+      canvas.drawRect(Rect.fromLTWH(0, 0, bevel, size.height), paint);
+    }
+    if (bottomRightColor.a > 0) {
+      final paint = Paint()..color = bottomRightColor;
+      canvas.drawRect(
+        Rect.fromLTWH(0, size.height - bevel, size.width, bevel),
+        paint,
+      );
+      canvas.drawRect(
+        Rect.fromLTWH(size.width - bevel, bevel, bevel, size.height - bevel),
+        paint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _PixelBevelPainter oldDelegate) {
+    return oldDelegate.highlight != highlight ||
+        oldDelegate.shade != shade ||
+        oldDelegate.pressed != pressed;
   }
 }
 

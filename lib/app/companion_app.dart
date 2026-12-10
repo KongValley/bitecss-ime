@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../ime/ui/skin_panel.dart';
 import '../shared/ime_models.dart';
 import '../shared/ime_palette.dart';
 import '../shared/ime_settings.dart';
@@ -591,7 +592,7 @@ class _CompanionHomePageState extends State<CompanionHomePage>
           const SizedBox(height: 12),
           if (ready)
             Text(
-              '键盘随时可用。下方可调整布局、主题与反馈；26 键 / 9 键也能在键盘工具栏直接切换。',
+              '键盘随时可用。下方可调整布局、皮肤、主题与反馈；布局和皮肤也能在键盘工具栏直接切换。',
               style: TextStyle(
                 fontSize: 13.5,
                 height: 1.5,
@@ -671,23 +672,37 @@ class _CompanionHomePageState extends State<CompanionHomePage>
   }
 
   Widget _buildAppearanceSection(ImePalette palette) {
+    final previewDark = switch (_settings.themeMode) {
+      ImeThemeMode.dark => true,
+      ImeThemeMode.light => false,
+      ImeThemeMode.system => Theme.of(context).brightness == Brightness.dark,
+    };
     return _Section(
       key: const ValueKey('section_appearance'),
       title: '外观与输入',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const _FieldLabel('键盘高度'),
+          const _FieldLabel('键盘皮肤'),
           const SizedBox(height: 8),
-          _ImeSegmented<ImeHeightMode>(
-            name: 'height',
-            values: ImeHeightMode.values,
-            selected: _settings.heightMode,
-            labelOf: (mode) => mode.label,
-            keyOf: (mode) => mode.id,
-            onChanged: (mode) => _updateSettings(
-              _settings.copyWith(heightMode: mode),
-            ),
+          Row(
+            children: [
+              for (final skin in ImeSkin.values) ...[
+                if (skin != ImeSkin.values.first) const SizedBox(width: 12),
+                Expanded(
+                  child: _SkinOption(
+                    key: ValueKey('skin_${skin.id}'),
+                    skin: skin,
+                    selected: _settings.skin == skin,
+                    previewDark: previewDark,
+                    palette: palette,
+                    onTap: () => _updateSettings(
+                      _settings.copyWith(skin: skin),
+                    ),
+                  ),
+                ),
+              ],
+            ],
           ),
           const SizedBox(height: 16),
           const _FieldLabel('键盘主题'),
@@ -700,6 +715,19 @@ class _CompanionHomePageState extends State<CompanionHomePage>
             keyOf: (mode) => mode.id,
             onChanged: (mode) => _updateSettings(
               _settings.copyWith(themeMode: mode),
+            ),
+          ),
+          const SizedBox(height: 16),
+          const _FieldLabel('键盘高度'),
+          const SizedBox(height: 8),
+          _ImeSegmented<ImeHeightMode>(
+            name: 'height',
+            values: ImeHeightMode.values,
+            selected: _settings.heightMode,
+            labelOf: (mode) => mode.label,
+            keyOf: (mode) => mode.id,
+            onChanged: (mode) => _updateSettings(
+              _settings.copyWith(heightMode: mode),
             ),
           ),
           const SizedBox(height: 16),
@@ -1400,6 +1428,103 @@ class _StatusBadge extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Skin choice card with a live mini keyboard preview.
+class _SkinOption extends StatelessWidget {
+  const _SkinOption({
+    super.key,
+    required this.skin,
+    required this.selected,
+    required this.previewDark,
+    required this.palette,
+    required this.onTap,
+  });
+
+  final ImeSkin skin;
+  final bool selected;
+  final bool previewDark;
+  final ImePalette palette;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: '${skin.label} ${skin.subtitle}',
+      child: Material(
+        color: selected
+            ? palette.accentSoft.withValues(alpha: 0.6)
+            : palette.surfaceMuted.withValues(alpha: 0.55),
+        borderRadius: BorderRadius.circular(16),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: selected ? palette.accent : palette.border,
+                width: selected ? 1.6 : 1,
+              ),
+            ),
+            child: Column(
+              children: [
+                SizedBox(
+                  height: 62,
+                  child: Center(
+                    child: MiniSkinPreview(
+                      skin: skin,
+                      isDark: previewDark,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        skin.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w600,
+                          color:
+                              selected ? palette.onAccentSoft : palette.text,
+                        ),
+                      ),
+                    ),
+                    if (selected) ...[
+                      const SizedBox(width: 5),
+                      Icon(
+                        Icons.check_circle_rounded,
+                        size: 16,
+                        color: palette.accent,
+                      ),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  skin.subtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: palette.textSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

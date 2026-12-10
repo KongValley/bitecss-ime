@@ -655,4 +655,69 @@ void main() {
     expect(find.text('拼音'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('toolbar skin panel switches to pixel skin and renders all boards cleanly', (tester) async {
+    final bridge = _WidgetFakeBridge();
+    final controller = ImeController(bridge: bridge);
+    await controller.initialize();
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.bottomCenter,
+            child: KeyboardShell(controller: controller),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // Open inline skin panel from toolbar.
+    await tester.tap(find.byKey(const ValueKey('toolbar_skin')));
+    await tester.pumpAndSettle();
+    expect(controller.layout, KeyboardLayout.skinPicker);
+    expect(find.byKey(const ValueKey('ime_skin_classic')), findsOneWidget);
+    expect(find.byKey(const ValueKey('ime_skin_pixel')), findsOneWidget);
+
+    // Switch to pixel skin and dark theme mode from the skin panel.
+    await tester.tap(find.byKey(const ValueKey('ime_skin_pixel')));
+    await tester.pumpAndSettle();
+    expect(controller.settings.skin, ImeSkin.pixel);
+    expect(controller.theme.isPixel, isTrue);
+
+    await tester.tap(find.byKey(const ValueKey('ime_theme_dark')));
+    await tester.pumpAndSettle();
+    expect(controller.isDarkTheme, isTrue);
+
+    // Return to keyboard and verify typing + preview bubble + 9-key + clipboard.
+    await tester.tap(find.byKey(const ValueKey('skin_panel_back')));
+    await tester.pumpAndSettle();
+    expect(controller.layout, KeyboardLayout.zhQwerty);
+
+    final gesture = await tester.startGesture(tester.getCenter(find.text('n')));
+    await tester.pump();
+    expect(find.text('n'), findsNWidgets(2));
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(controller.composingDisplay, 'n');
+
+    await tester.tap(find.text('i'));
+    await tester.pumpAndSettle();
+    expect(find.text('你'), findsOneWidget);
+    await tester.tap(find.text('你'));
+    await tester.pumpAndSettle();
+    expect(bridge.committedTexts, ['你']);
+
+    // Switch to 9-key and clipboard popup in pixel skin.
+    await controller.setLayoutMode(ImeLayoutMode.nineKey);
+    await tester.pumpAndSettle();
+    expect(find.text('ABC'), findsOneWidget);
+
+    await controller.toggleClipboardPopup(anchorRight: true);
+    await tester.pumpAndSettle();
+    expect(find.text('剪贴板'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }

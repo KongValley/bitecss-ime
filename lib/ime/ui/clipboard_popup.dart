@@ -101,7 +101,7 @@ class _ClipboardPopupState extends State<ClipboardPopup> {
     final hasClips = controller.clipboardItems.isNotEmpty;
     final headerHeight = isLandscape ? 44.0 : 50.0;
     final footerHeight = isLandscape ? 44.0 : 52.0;
-    final cardRadius = BorderRadius.circular(ImeKeyboardTheme.popupRadius);
+    final cardRadius = BorderRadius.circular(theme.popupBorderRadius);
 
     return Stack(
       children: [
@@ -122,14 +122,25 @@ class _ClipboardPopupState extends State<ClipboardPopup> {
             decoration: BoxDecoration(
               color: theme.popupBg,
               borderRadius: cardRadius,
-              border: Border.all(color: theme.popupBorder, width: 0.8),
-              boxShadow: [
-                BoxShadow(
-                  color: theme.popupShadow,
-                  blurRadius: 24,
-                  offset: const Offset(0, 10),
-                ),
-              ],
+              border: Border.all(
+                color: theme.popupBorder,
+                width: theme.isPixel ? 2.0 : 0.8,
+              ),
+              boxShadow: theme.hardKeyShadow
+                  ? [
+                      BoxShadow(
+                        color: theme.popupShadow,
+                        blurRadius: 0,
+                        offset: const Offset(4, 4),
+                      ),
+                    ]
+                  : [
+                      BoxShadow(
+                        color: theme.popupShadow,
+                        blurRadius: 24,
+                        offset: const Offset(0, 10),
+                      ),
+                    ],
             ),
             child: Material(
               color: Colors.transparent,
@@ -145,7 +156,14 @@ class _ClipboardPopupState extends State<ClipboardPopup> {
                         padding: const EdgeInsets.all(3),
                         decoration: BoxDecoration(
                           color: theme.popupPillBg,
-                          borderRadius: BorderRadius.circular(18),
+                          borderRadius:
+                              BorderRadius.circular(theme.isPixel ? 0 : 18),
+                          border: theme.isPixel
+                              ? Border.all(
+                                  color: theme.popupBorder,
+                                  width: 1.5,
+                                )
+                              : null,
                         ),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
@@ -360,7 +378,10 @@ class _EmptyState extends StatelessWidget {
               height: 52,
               decoration: BoxDecoration(
                 color: theme.popupPillBg,
-                shape: BoxShape.circle,
+                shape: theme.isPixel ? BoxShape.rectangle : BoxShape.circle,
+                border: theme.isPixel
+                    ? Border.all(color: theme.popupBorder, width: 1.5)
+                    : null,
               ),
               child: Center(child: icon),
             ),
@@ -434,7 +455,7 @@ class _TabButton extends StatelessWidget {
         alignment: Alignment.center,
         decoration: BoxDecoration(
           color: selected ? theme.accentKeyBg : Colors.transparent,
-          borderRadius: BorderRadius.circular(15),
+          borderRadius: BorderRadius.circular(theme.isPixel ? 0 : 15),
         ),
         child: Text(
           label,
@@ -504,6 +525,7 @@ class _EntryRow extends StatelessWidget {
               label: pinned ? '取消置顶' : '置顶',
               foreground: theme.accentKeyBg,
               background: theme.candidatePrimaryBg,
+              isPixel: theme.isPixel,
               onTap: onTogglePin,
             ),
             if (showFavoriteAction && onFavorite != null) ...[
@@ -512,6 +534,7 @@ class _EntryRow extends StatelessWidget {
                 label: '常用语',
                 foreground: theme.keyFg,
                 background: theme.popupPillBg,
+                isPixel: theme.isPixel,
                 onTap: onFavorite!,
               ),
             ],
@@ -520,6 +543,7 @@ class _EntryRow extends StatelessWidget {
               label: '删除',
               foreground: theme.dangerFg,
               background: theme.dangerBg,
+              isPixel: theme.isPixel,
               onTap: onDelete,
             ),
             IconButton(
@@ -568,7 +592,11 @@ class _EntryRow extends StatelessWidget {
                     padding: const EdgeInsets.all(4),
                     decoration: BoxDecoration(
                       color: theme.candidatePrimaryBg,
-                      borderRadius: BorderRadius.circular(7),
+                      borderRadius:
+                          BorderRadius.circular(theme.isPixel ? 0 : 7),
+                      border: theme.isPixel
+                          ? Border.all(color: theme.chipBorder, width: 1.2)
+                          : null,
                     ),
                     child: Icon(
                       Icons.link_rounded,
@@ -602,21 +630,24 @@ class _InlineActionPill extends StatelessWidget {
     required this.foreground,
     required this.background,
     required this.onTap,
+    this.isPixel = false,
   });
 
   final String label;
   final Color foreground;
   final Color background;
   final VoidCallback onTap;
+  final bool isPixel;
 
   @override
   Widget build(BuildContext context) {
+    final radius = BorderRadius.circular(isPixel ? 0 : 13);
     return Material(
       color: background,
-      borderRadius: BorderRadius.circular(13),
+      borderRadius: radius,
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(13),
+        borderRadius: radius,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
           child: Text(
@@ -648,12 +679,15 @@ class _FooterPillButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final radius = BorderRadius.circular(20);
+    final radius = BorderRadius.circular(theme.isPixel ? 0 : 20);
     return Container(
       decoration: BoxDecoration(
         color: theme.popupPillBg,
         borderRadius: radius,
-        border: Border.all(color: theme.popupBorder, width: 0.8),
+        border: Border.all(
+          color: theme.popupBorder,
+          width: theme.isPixel ? 1.6 : 0.8,
+        ),
       ),
       child: Material(
         color: Colors.transparent,

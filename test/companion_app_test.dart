@@ -86,6 +86,11 @@ void main() {
   testWidgets('segmented controls and switches persist', (tester) async {
     final bridge = await pumpApp(tester);
 
+    await tapKey(tester, 'skin_pixel');
+    expect(bridge.savedSettings.last.skin, ImeSkin.pixel);
+    expect(isSelected(tester, 'skin_pixel'), isTrue);
+    expect(isSelected(tester, 'skin_classic'), isFalse);
+
     await tapKey(tester, 'seg_height_tall');
     expect(bridge.savedSettings.last.heightMode, ImeHeightMode.tall);
     expect(isSelected(tester, 'seg_height_tall'), isTrue);
@@ -220,12 +225,17 @@ void main() {
     expect(isSelected(tester, 'layout_qwerty'), isTrue);
 
     bridge.emitSettings(
-      const ImeSettings(layoutMode: ImeLayoutMode.nineKey),
+      const ImeSettings(
+        layoutMode: ImeLayoutMode.nineKey,
+        skin: ImeSkin.pixel,
+      ),
     );
     await tester.pumpAndSettle();
 
     expect(isSelected(tester, 'layout_nineKey'), isTrue);
     expect(isSelected(tester, 'layout_qwerty'), isFalse);
+    await reveal(tester, find.byKey(const ValueKey('skin_pixel')));
+    expect(isSelected(tester, 'skin_pixel'), isTrue);
     // The page only mirrors the change; it must not save it back.
     expect(bridge.savedSettings, isEmpty);
   });

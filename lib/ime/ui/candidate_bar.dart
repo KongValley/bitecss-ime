@@ -37,10 +37,17 @@ class _ComposingBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final candidates = controller.candidates;
-    final radius = BorderRadius.circular(ImeKeyboardTheme.chipRadius);
+    final radius = BorderRadius.circular(theme.chipBorderRadius);
 
-    return ColoredBox(
-      color: theme.toolbarBg,
+    return Container(
+      decoration: BoxDecoration(
+        color: theme.toolbarBg,
+        border: theme.isPixel
+            ? Border(
+                bottom: BorderSide(color: theme.divider, width: 1.5),
+              )
+            : null,
+      ),
       child: SizedBox(
         height: ImeKeyboardTheme.toolbarHeight,
         child: Padding(
@@ -56,7 +63,10 @@ class _ComposingBar extends StatelessWidget {
                 decoration: BoxDecoration(
                   color: theme.chipBg,
                   borderRadius: radius,
-                  border: Border.all(color: theme.chipBorder, width: 0.8),
+                  border: Border.all(
+                    color: theme.chipBorder,
+                    width: theme.isPixel ? 1.6 : 0.8,
+                  ),
                 ),
                 child: Text(
                   controller.composingDisplay,
@@ -64,8 +74,10 @@ class _ComposingBar extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: theme.accentKeyBg,
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w600,
+                    fontSize: theme.isPixel ? 14.5 : 13.5,
+                    fontFamily: theme.keyFontFamily,
+                    fontWeight:
+                        theme.isPixel ? FontWeight.w500 : FontWeight.w600,
                     letterSpacing: 0.2,
                   ),
                 ),
@@ -131,7 +143,7 @@ class _CandidateChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final radius = BorderRadius.circular(ImeKeyboardTheme.chipRadius);
+    final radius = BorderRadius.circular(theme.chipBorderRadius);
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 7),
       child: Material(
@@ -143,13 +155,21 @@ class _CandidateChip extends StatelessWidget {
           child: Container(
             alignment: Alignment.center,
             padding: const EdgeInsets.symmetric(horizontal: 12),
+            decoration: isPrimary && theme.isPixel
+                ? BoxDecoration(
+                    borderRadius: radius,
+                    border: Border.all(
+                      color: theme.chipBorder,
+                      width: 1.5,
+                    ),
+                  )
+                : null,
             child: Text(
               candidate.text,
               style: TextStyle(
                 fontSize: isPrimary ? 17 : 16,
-                fontWeight: isPrimary ? FontWeight.w600 : FontWeight.w400,
-                color:
-                    isPrimary ? theme.candidatePrimaryFg : theme.keyFg,
+                fontWeight: isPrimary ? FontWeight.w700 : FontWeight.w500,
+                color: isPrimary ? theme.candidatePrimaryFg : theme.keyFg,
               ),
             ),
           ),
@@ -172,35 +192,51 @@ class _IdleToolbar extends StatelessWidget {
   Widget build(BuildContext context) {
     final emojiActive = controller.layout == KeyboardLayout.emoji;
     final editActive = controller.layout == KeyboardLayout.editTools;
+    final skinActive = controller.layout == KeyboardLayout.skinPicker;
     final clipboardActive = controller.clipboardPopupOpen;
     final showLayoutSwitch = controller.isChineseMode &&
         !controller.editor.prefersEnglish &&
         !controller.editor.isNumber;
 
-    return ColoredBox(
-      color: theme.toolbarBg,
+    return Container(
+      decoration: BoxDecoration(
+        color: theme.toolbarBg,
+        border: theme.isPixel
+            ? Border(
+                bottom: BorderSide(color: theme.divider, width: 1.5),
+              )
+            : null,
+      ),
       child: SizedBox(
         height: ImeKeyboardTheme.toolbarHeight,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 6),
           child: Row(
             children: [
               _LanguagePill(controller: controller, theme: theme),
-              const SizedBox(width: 4),
+              const SizedBox(width: 3),
               _ToolbarButton(
                 onTap: controller.openEmojiPanel,
                 theme: theme,
                 active: emojiActive,
                 icon: Icons.emoji_emotions_outlined,
               ),
-              const SizedBox(width: 2),
+              const SizedBox(width: 1),
               _ToolbarButton(
                 onTap: controller.openEditTools,
                 theme: theme,
                 active: editActive,
                 icon: Icons.edit_note_rounded,
               ),
-              const SizedBox(width: 2),
+              const SizedBox(width: 1),
+              _ToolbarButton(
+                key: const ValueKey('toolbar_skin'),
+                onTap: controller.openSkinPanel,
+                theme: theme,
+                active: skinActive,
+                icon: Icons.palette_outlined,
+              ),
+              const SizedBox(width: 1),
               _ToolbarButton(
                 key: const ValueKey('toolbar_settings'),
                 onTap: controller.openSettingsFromIme,
@@ -224,7 +260,7 @@ class _IdleToolbar extends StatelessWidget {
                     size: 20,
                   ),
                 ),
-                const SizedBox(width: 2),
+                const SizedBox(width: 1),
               ],
               _ToolbarButton(
                 onTap: controller.hideKeyboard,
@@ -251,26 +287,40 @@ class _LanguagePill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final radius = BorderRadius.circular(ImeKeyboardTheme.chipRadius);
+    final radius = BorderRadius.circular(theme.chipBorderRadius);
     return Semantics(
       button: true,
       label: controller.isChineseMode ? '切换到英文' : '切换到中文',
-      child: Material(
-        color: theme.functionKeyBg,
-        borderRadius: radius,
-        child: InkWell(
-          onTap: controller.toggleLanguage,
+      child: Container(
+        decoration: BoxDecoration(
+          color: theme.functionKeyBg,
           borderRadius: radius,
-          child: SizedBox(
-            width: 40,
-            height: 34,
-            child: Center(
-              child: Text(
-                controller.isChineseMode ? '中' : 'En',
-                style: TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w600,
-                  color: theme.keyFg,
+          border: theme.isPixel
+              ? Border.all(
+                  color: theme.functionKeyBorder,
+                  width: 1.5,
+                )
+              : null,
+        ),
+        child: Material(
+          color: Colors.transparent,
+          borderRadius: radius,
+          child: InkWell(
+            onTap: controller.toggleLanguage,
+            borderRadius: radius,
+            child: SizedBox(
+              width: 38,
+              height: 32,
+              child: Center(
+                child: Text(
+                  controller.isChineseMode ? '中' : 'En',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontFamily: theme.keyFontFamily,
+                    fontWeight:
+                        theme.isPixel ? FontWeight.w700 : FontWeight.w600,
+                    color: theme.keyFg,
+                  ),
                 ),
               ),
             ),
@@ -296,11 +346,14 @@ class _LayoutModeSwitch extends StatelessWidget {
     final isNine = controller.settings.layoutMode == ImeLayoutMode.nineKey;
     return Container(
       key: const ValueKey('toolbar_layout_switch'),
-      height: 34,
-      padding: const EdgeInsets.all(3),
+      height: 32,
+      padding: const EdgeInsets.all(2.5),
       decoration: BoxDecoration(
         color: theme.functionKeyBg,
-        borderRadius: BorderRadius.circular(17),
+        borderRadius: BorderRadius.circular(theme.isPixel ? 0 : 16),
+        border: theme.isPixel
+            ? Border.all(color: theme.functionKeyBorder, width: 1.5)
+            : null,
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -323,18 +376,19 @@ class _LayoutModeSwitch extends StatelessWidget {
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 160),
           curve: Curves.easeOutCubic,
-          width: 32,
-          height: 28,
+          width: 30,
+          height: 27,
           alignment: Alignment.center,
           decoration: BoxDecoration(
             color: selected ? theme.accentKeyBg : Colors.transparent,
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(theme.isPixel ? 0 : 13.5),
           ),
           child: Text(
             label,
             style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
+              fontSize: theme.isPixel ? 13.5 : 12.5,
+              fontFamily: theme.keyFontFamily,
+              fontWeight: theme.isPixel ? FontWeight.w500 : FontWeight.w600,
               color: selected ? theme.accentKeyFg : theme.secondaryFg,
             ),
           ),
@@ -364,7 +418,7 @@ class _ToolbarButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final radius = BorderRadius.circular(ImeKeyboardTheme.chipRadius);
+    final radius = BorderRadius.circular(theme.chipBorderRadius);
     final foreground = active
         ? theme.accentKeyBg
         : (muted ? theme.secondaryFg : theme.keyFg);
@@ -374,6 +428,9 @@ class _ToolbarButton extends StatelessWidget {
       decoration: BoxDecoration(
         color: active ? theme.candidatePrimaryBg : Colors.transparent,
         borderRadius: radius,
+        border: active && theme.isPixel
+            ? Border.all(color: theme.accentKeyBg, width: 1.5)
+            : null,
       ),
       child: Material(
         color: Colors.transparent,
@@ -382,9 +439,9 @@ class _ToolbarButton extends StatelessWidget {
           onTap: onTap,
           borderRadius: radius,
           child: SizedBox(
-            height: 34,
+            height: 32,
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 6),
               child: Center(
                 child: child ??
                     Icon(
@@ -414,14 +471,20 @@ class _RoundIconButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final ShapeBorder shape = theme.isPixel
+        ? RoundedRectangleBorder(
+            borderRadius: BorderRadius.zero,
+            side: BorderSide(color: theme.functionKeyBorder, width: 1.5),
+          )
+        : const CircleBorder();
     return SizedBox(
       width: 34,
       height: 34,
       child: Material(
         color: theme.functionKeyBg,
-        shape: const CircleBorder(),
+        shape: shape,
         child: InkWell(
-          customBorder: const CircleBorder(),
+          customBorder: shape,
           onTap: onTap,
           child: Icon(icon, size: 20, color: theme.keyFg),
         ),
@@ -443,7 +506,8 @@ class ExpandedCandidateGrid extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = controller.theme;
     final candidates = controller.candidates;
-    final radius = BorderRadius.circular(ImeKeyboardTheme.chipRadius);
+    final radius = BorderRadius.circular(theme.chipBorderRadius);
+    final filterRadius = BorderRadius.circular(theme.isPixel ? 0 : 10);
     final showSyllableFilter = controller.layout == KeyboardLayout.zhNineKey &&
         controller.t9LeadingSyllables.length > 1;
     final lockedSyllable = controller.t9LockedSyllable;
@@ -465,19 +529,29 @@ class ExpandedCandidateGrid extends StatelessWidget {
                   final selected = syl == lockedSyllable;
                   return Material(
                     color: selected ? theme.accentKeyBg : theme.functionKeyBg,
-                    borderRadius: BorderRadius.circular(10),
+                    borderRadius: filterRadius,
                     child: InkWell(
-                      borderRadius: BorderRadius.circular(10),
+                      borderRadius: filterRadius,
                       onTap: () => controller.toggleT9LockedSyllable(syl),
-                      child: Padding(
+                      child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 12),
+                        decoration: theme.isPixel
+                            ? BoxDecoration(
+                                borderRadius: filterRadius,
+                                border: Border.all(
+                                  color: theme.functionKeyBorder,
+                                  width: 1.5,
+                                ),
+                              )
+                            : null,
                         child: Center(
                           child: Text(
                             syl,
                             style: TextStyle(
                               fontSize: 13.5,
+                              fontFamily: theme.keyFontFamily,
                               fontWeight:
-                                  selected ? FontWeight.w600 : FontWeight.w500,
+                                  selected ? FontWeight.w700 : FontWeight.w500,
                               color: selected ? theme.accentKeyFg : theme.keyFg,
                             ),
                           ),
@@ -504,37 +578,45 @@ class ExpandedCandidateGrid extends StatelessWidget {
               itemBuilder: (context, index) {
                 final candidate = candidates[index];
                 final isPrimary = index == 0;
-                return Material(
-                  color:
-                      isPrimary ? theme.candidatePrimaryBg : theme.keyBg,
-                  borderRadius: radius,
-                  child: InkWell(
-                    onTap: () => controller.selectCandidate(candidate),
+                return Container(
+                  decoration: BoxDecoration(
+                    color: isPrimary ? theme.candidatePrimaryBg : theme.keyBg,
                     borderRadius: radius,
-                    child: Container(
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        borderRadius: radius,
-                        border: Border.all(
-                          color: isPrimary
-                              ? theme.chipBorder
-                              : theme.keyBorder,
-                          width: 0.8,
-                        ),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
-                        child: Text(
-                          candidate.text,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight:
-                                isPrimary ? FontWeight.w600 : FontWeight.w400,
-                            color: isPrimary
-                                ? theme.candidatePrimaryFg
-                                : theme.keyFg,
+                    border: Border.all(
+                      color: isPrimary ? theme.chipBorder : theme.keyBorder,
+                      width: theme.isPixel ? theme.keyBorderWidth : 0.8,
+                    ),
+                    boxShadow: theme.hardKeyShadow
+                        ? [
+                            BoxShadow(
+                              color: theme.keyShadow,
+                              offset: const Offset(0, 2),
+                              blurRadius: 0,
+                            ),
+                          ]
+                        : null,
+                  ),
+                  child: Material(
+                    color: Colors.transparent,
+                    borderRadius: radius,
+                    child: InkWell(
+                      onTap: () => controller.selectCandidate(candidate),
+                      borderRadius: radius,
+                      child: Center(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                          child: Text(
+                            candidate.text,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight:
+                                  isPrimary ? FontWeight.w700 : FontWeight.w500,
+                              color: isPrimary
+                                  ? theme.candidatePrimaryFg
+                                  : theme.keyFg,
+                            ),
                           ),
                         ),
                       ),
@@ -595,16 +677,37 @@ class _GridFooterButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final radius = BorderRadius.circular(ImeKeyboardTheme.chipRadius);
+    final radius = BorderRadius.circular(theme.chipBorderRadius);
     return SizedBox(
       height: 38,
-      child: Material(
-        color: theme.functionKeyBg,
-        borderRadius: radius,
-        child: InkWell(
-          onTap: onTap,
+      child: Container(
+        decoration: BoxDecoration(
+          color: theme.functionKeyBg,
           borderRadius: radius,
-          child: Center(child: child),
+          border: theme.isPixel
+              ? Border.all(
+                  color: theme.functionKeyBorder,
+                  width: theme.keyBorderWidth,
+                )
+              : null,
+          boxShadow: theme.hardKeyShadow
+              ? [
+                  BoxShadow(
+                    color: theme.keyShadow,
+                    offset: const Offset(0, 2),
+                    blurRadius: 0,
+                  ),
+                ]
+              : null,
+        ),
+        child: Material(
+          color: Colors.transparent,
+          borderRadius: radius,
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: radius,
+            child: Center(child: child),
+          ),
         ),
       ),
     );

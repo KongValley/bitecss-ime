@@ -36,6 +36,25 @@ enum ImeThemeMode {
   }
 }
 
+/// Visual skin applied to the keyboard surface.
+enum ImeSkin {
+  classic('classic', '极简经典', '圆润键帽 · 柔和阴影'),
+  pixel('pixel', '复古像素', '8-bit 边框 · 立体键帽');
+
+  const ImeSkin(this.id, this.label, this.subtitle);
+
+  final String id;
+  final String label;
+  final String subtitle;
+
+  static ImeSkin fromId(String? value) {
+    return ImeSkin.values.firstWhere(
+      (skin) => skin.id == value,
+      orElse: () => ImeSkin.classic,
+    );
+  }
+}
+
 enum ImeLanguage {
   zh('zh', '中文拼音'),
   en('en', '英文键盘');
@@ -99,6 +118,7 @@ class ImeSettings {
     this.keyAnimationEnabled = true,
     this.keyPreviewEnabled = true,
     this.themeMode = ImeThemeMode.system,
+    this.skin = ImeSkin.classic,
     this.defaultLanguage = ImeLanguage.zh,
     this.layoutMode = ImeLayoutMode.qwerty,
     this.clipboardEnabled = true,
@@ -112,6 +132,7 @@ class ImeSettings {
   final bool keyAnimationEnabled;
   final bool keyPreviewEnabled;
   final ImeThemeMode themeMode;
+  final ImeSkin skin;
   final ImeLanguage defaultLanguage;
   final ImeLayoutMode layoutMode;
   final bool clipboardEnabled;
@@ -127,6 +148,7 @@ class ImeSettings {
       keyAnimationEnabled: (map['keyAnimationEnabled'] as bool?) ?? true,
       keyPreviewEnabled: (map['keyPreviewEnabled'] as bool?) ?? true,
       themeMode: ImeThemeMode.fromId(map['themeMode'] as String?),
+      skin: ImeSkin.fromId(map['skin'] as String?),
       defaultLanguage: ImeLanguage.fromId(map['defaultLanguage'] as String?),
       layoutMode: ImeLayoutMode.fromId(map['layoutMode'] as String?),
       clipboardEnabled: (map['clipboardEnabled'] as bool?) ?? true,
@@ -143,6 +165,7 @@ class ImeSettings {
         'keyAnimationEnabled': keyAnimationEnabled,
         'keyPreviewEnabled': keyPreviewEnabled,
         'themeMode': themeMode.id,
+        'skin': skin.id,
         'defaultLanguage': defaultLanguage.id,
         'layoutMode': layoutMode.id,
         'clipboardEnabled': clipboardEnabled,
@@ -180,6 +203,7 @@ class ImeSettings {
     bool? keyAnimationEnabled,
     bool? keyPreviewEnabled,
     ImeThemeMode? themeMode,
+    ImeSkin? skin,
     ImeLanguage? defaultLanguage,
     ImeLayoutMode? layoutMode,
     bool? clipboardEnabled,
@@ -193,6 +217,7 @@ class ImeSettings {
       keyAnimationEnabled: keyAnimationEnabled ?? this.keyAnimationEnabled,
       keyPreviewEnabled: keyPreviewEnabled ?? this.keyPreviewEnabled,
       themeMode: themeMode ?? this.themeMode,
+      skin: skin ?? this.skin,
       defaultLanguage: defaultLanguage ?? this.defaultLanguage,
       layoutMode: layoutMode ?? this.layoutMode,
       clipboardEnabled: clipboardEnabled ?? this.clipboardEnabled,
@@ -212,6 +237,7 @@ class ImeSettings {
             other.keyAnimationEnabled == keyAnimationEnabled &&
             other.keyPreviewEnabled == keyPreviewEnabled &&
             other.themeMode == themeMode &&
+            other.skin == skin &&
             other.defaultLanguage == defaultLanguage &&
             other.layoutMode == layoutMode &&
             other.clipboardEnabled == clipboardEnabled &&
@@ -227,6 +253,7 @@ class ImeSettings {
         keyAnimationEnabled,
         keyPreviewEnabled,
         themeMode,
+        skin,
         defaultLanguage,
         layoutMode,
         clipboardEnabled,

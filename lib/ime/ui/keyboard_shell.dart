@@ -10,6 +10,7 @@ import 'clipboard_popup.dart';
 import 'emoji_panel.dart';
 import 'ime_theme.dart';
 import 'key_button.dart';
+import 'skin_panel.dart';
 
 class KeyboardShell extends StatefulWidget {
   const KeyboardShell({
@@ -104,6 +105,16 @@ class _KeyboardShellState extends State<KeyboardShell> {
             child: Stack(
               clipBehavior: Clip.none,
               children: [
+                if (theme.backdropPattern.a > 0)
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: CustomPaint(
+                        painter: _PixelBackdropPainter(
+                          dotColor: theme.backdropPattern,
+                        ),
+                      ),
+                    ),
+                  ),
                 Column(
                   children: [
                     CandidateBar(controller: controller),
@@ -179,6 +190,7 @@ class _KeyboardShellState extends State<KeyboardShell> {
           controller: controller,
           theme: theme,
         ),
+      KeyboardLayout.skinPicker => SkinPanel(controller: controller),
     };
   }
 }
@@ -206,7 +218,14 @@ class _BottomClipboardBar extends StatelessWidget {
       key: const ValueKey('bottom_clipboard_bar'),
       height: height,
       padding: const EdgeInsets.symmetric(horizontal: 10),
-      color: theme.toolbarBg,
+      decoration: BoxDecoration(
+        color: theme.toolbarBg,
+        border: theme.isPixel
+            ? Border(
+                top: BorderSide(color: theme.divider, width: 1.5),
+              )
+            : null,
+      ),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
@@ -242,7 +261,7 @@ class _BottomClipboardButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final radius = BorderRadius.circular(10);
+    final radius = BorderRadius.circular(theme.isPixel ? 0 : 10);
     return Semantics(
       button: true,
       label: '剪贴板',
@@ -252,9 +271,18 @@ class _BottomClipboardButton extends StatelessWidget {
         child: InkWell(
           onTap: onTap,
           borderRadius: radius,
-          child: SizedBox(
+          child: Container(
             width: 44,
             height: 32,
+            decoration: active && theme.isPixel
+                ? BoxDecoration(
+                    borderRadius: radius,
+                    border: Border.all(
+                      color: theme.accentKeyBg,
+                      width: 1.5,
+                    ),
+                  )
+                : null,
             child: Center(
               child: ClipboardStackIcon(
                 color: active ? theme.accentKeyBg : theme.secondaryFg,
@@ -424,7 +452,9 @@ class _KeyPreviewBubbleState extends State<_KeyPreviewBubble>
               shadow: shadow,
               tail: _tail,
               tailCenterX: tailCenterX,
-              radius: ImeKeyboardTheme.previewRadius,
+              radius: theme.previewBorderRadius,
+              borderWidth: theme.keyBorderWidth,
+              isPixel: theme.isPixel,
             ),
             child: Padding(
               padding: const EdgeInsets.only(bottom: _tail),
@@ -436,7 +466,9 @@ class _KeyPreviewBubbleState extends State<_KeyPreviewBubble>
                     color: fg,
                     fontSize: 28,
                     height: 1.1,
-                    fontWeight: FontWeight.w600,
+                    fontFamily: theme.keyFontFamily,
+                    fontWeight:
+                        theme.isPixel ? FontWeight.w700 : FontWeight.w600,
                     letterSpacing: 1,
                   ),
                 ),
@@ -457,6 +489,8 @@ class _PreviewBubblePainter extends CustomPainter {
     required this.tail,
     required this.tailCenterX,
     required this.radius,
+    this.borderWidth = 1.0,
+    this.isPixel = false,
   });
 
   final Color fill;
@@ -465,10 +499,51 @@ class _PreviewBubblePainter extends CustomPainter {
   final double tail;
   final double tailCenterX;
   final double radius;
+  final double borderWidth;
+  final bool isPixel;
 
   @override
   void paint(Canvas canvas, Size size) {
     final bodyBottom = size.height - tail;
+    if (isPixel) {
+      const tailHalf = 6.0;
+      const minTailX = 10.0;
+      final maxTailX = (size.width - 10.0).clamp(minTailX, size.width);
+      final tx = tailCenterX.clamp(minTailX, maxTailX);
+
+      final path = Path()
+        ..moveTo(0, 0)
+        ..lineTo(size.width, 0)
+        ..lineTo(size.width, bodyBottom)
+        ..lineTo(tx + tailHalf, bodyBottom)
+        ..lineTo(tx + tailHalf, bodyBottom + tail * 0.5)
+        ..lineTo(tx + tailHalf * 0.45, bodyBottom + tail * 0.5)
+        ..lineTo(tx + tailHalf * 0.45, size.height)
+        ..lineTo(tx - tailHalf * 0.45, size.height)
+        ..lineTo(tx - tailHalf * 0.45, bodyBottom + tail * 0.5)
+        ..lineTo(tx - tailHalf, bodyBottom + tail * 0.5)
+        ..lineTo(tx - tailHalf, bodyBottom)
+        ..lineTo(0, bodyBottom)
+        ..close();
+
+      // Crisp zero-blur pixel shadow offset down-right.
+      canvas.save();
+      canvas.translate(3, 3);
+      canvas.drawPath(path, Paint()..color = shadow);
+      canvas.restore();
+
+      canvas.drawPath(path, Paint()..color = fill);
+      canvas.drawPath(
+        path,
+        Paint()
+          ..color = border
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = borderWidth
+          ..strokeJoin = StrokeJoin.miter,
+      );
+      return;
+    }
+
     final r = radius;
     const tailHalf = 7.0;
     final minTailX = r + tailHalf;
@@ -505,7 +580,7 @@ class _PreviewBubblePainter extends CustomPainter {
       Paint()
         ..color = border
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 1,
+        ..strokeWidth = borderWidth,
     );
   }
 
@@ -516,7 +591,33 @@ class _PreviewBubblePainter extends CustomPainter {
         oldDelegate.shadow != shadow ||
         oldDelegate.tail != tail ||
         oldDelegate.tailCenterX != tailCenterX ||
-        oldDelegate.radius != radius;
+        oldDelegate.radius != radius ||
+        oldDelegate.borderWidth != borderWidth ||
+        oldDelegate.isPixel != isPixel;
+  }
+}
+
+/// Subtle retro dot-matrix texture drawn behind pixel-skin keys.
+class _PixelBackdropPainter extends CustomPainter {
+  const _PixelBackdropPainter({required this.dotColor});
+
+  final Color dotColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const spacing = 8.0;
+    const dotSize = 1.5;
+    final paint = Paint()..color = dotColor;
+    for (var y = 4.0; y < size.height; y += spacing) {
+      for (var x = 4.0; x < size.width; x += spacing) {
+        canvas.drawRect(Rect.fromLTWH(x, y, dotSize, dotSize), paint);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _PixelBackdropPainter oldDelegate) {
+    return oldDelegate.dotColor != dotColor;
   }
 }
 
@@ -645,11 +746,19 @@ class _QwertyBoard extends StatelessWidget {
                     onPressDown: () =>
                         controller.triggerKeyFeedback(ImeFeedbackType.function),
                     onTap: () => controller.openSymbols(triggerFeedback: false),
-                    child: const Text(
-                      '?123',
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w500,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 2),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          '?123',
+                          maxLines: 1,
+                          softWrap: false,
+                          style: TextStyle(
+                            fontSize: theme.isPixel ? 13.5 : 13.5,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
                       ),
                     ),
                   ),
@@ -791,6 +900,7 @@ class _QwertyBoard extends StatelessWidget {
         key: const ValueKey('shift_key_icon'),
         mode: mode,
         color: active ? theme.accentKeyFg : theme.keyFg,
+        pixel: theme.isPixel,
       ),
     );
   }
@@ -823,8 +933,8 @@ class _QwertyBoard extends StatelessWidget {
           : () => controller.onDirectTextKey(hint, triggerFeedback: false),
       child: Text(
         label,
-        style: const TextStyle(
-          fontSize: 22,
+        style: TextStyle(
+          fontSize: theme.isPixel ? 20 : 22,
           fontWeight: FontWeight.w400,
         ),
       ),
@@ -838,16 +948,18 @@ class _ShiftKeyGlyph extends StatelessWidget {
     super.key,
     required this.mode,
     required this.color,
+    this.pixel = false,
   });
 
   final ShiftMode mode;
   final Color color;
+  final bool pixel;
 
   @override
   Widget build(BuildContext context) {
     return CustomPaint(
       size: const Size.square(22),
-      painter: _ShiftKeyPainter(mode: mode, color: color),
+      painter: _ShiftKeyPainter(mode: mode, color: color, pixel: pixel),
     );
   }
 }
@@ -856,10 +968,12 @@ class _ShiftKeyPainter extends CustomPainter {
   const _ShiftKeyPainter({
     required this.mode,
     required this.color,
+    this.pixel = false,
   });
 
   final ShiftMode mode;
   final Color color;
+  final bool pixel;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -867,6 +981,38 @@ class _ShiftKeyPainter extends CustomPainter {
     final h = size.height;
     final isCapsLock = mode == ShiftMode.capsLock;
     final isFilled = mode != ShiftMode.off;
+
+    if (pixel) {
+      // Stepped 8-bit arrow aligned to a 9x9 pixel grid.
+      final u = w / 9.0;
+      final paint = Paint()..color = color;
+      void px(int x, int y, [int cols = 1, int rows = 1]) {
+        canvas.drawRect(Rect.fromLTWH(x * u, y * u, cols * u, rows * u), paint);
+      }
+
+      if (isFilled) {
+        px(4, 1);
+        px(3, 2, 3);
+        px(2, 3, 5);
+        px(1, 4, 7);
+        px(3, 5, 3, isCapsLock ? 2 : 3);
+      } else {
+        px(4, 1);
+        px(3, 2);
+        px(5, 2);
+        px(2, 3);
+        px(6, 3);
+        px(1, 4, 3);
+        px(5, 4, 3);
+        px(3, 5, 1, 2);
+        px(5, 5, 1, 2);
+        px(3, 7, 3);
+      }
+      if (isCapsLock) {
+        px(2, 8, 5);
+      }
+      return;
+    }
 
     // Shift slightly upward in Caps Lock mode to make room for the base bar.
     final topY = isCapsLock ? h * 0.08 : h * 0.14;
@@ -922,7 +1068,9 @@ class _ShiftKeyPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _ShiftKeyPainter oldDelegate) {
-    return oldDelegate.mode != mode || oldDelegate.color != color;
+    return oldDelegate.mode != mode ||
+        oldDelegate.color != color ||
+        oldDelegate.pixel != pixel;
   }
 }
 
@@ -1085,11 +1233,19 @@ class _NineKeyBoard extends StatelessWidget {
                     onPressDown: () =>
                         controller.triggerKeyFeedback(ImeFeedbackType.function),
                     onTap: () => controller.openSymbols(triggerFeedback: false),
-                    child: const Text(
-                      '?123',
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w500,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 2),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          '?123',
+                          maxLines: 1,
+                          softWrap: false,
+                          style: TextStyle(
+                            fontSize: theme.isPixel ? 13.5 : 13.5,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
                       ),
                     ),
                   ),
@@ -1126,100 +1282,129 @@ class _NineKeyBoard extends StatelessWidget {
     final syllables = controller.t9LeadingSyllables;
     final showSyllables = controller.isComposing && syllables.isNotEmpty;
     final locked = controller.t9LockedSyllable;
-    final radius = BorderRadius.circular(ImeKeyboardTheme.keyRadius);
+    final radius = BorderRadius.circular(theme.keyBorderRadius);
+    final itemRadius = BorderRadius.circular(theme.isPixel ? 0 : 8);
 
     return Padding(
       padding: _keyMargin,
-      child: Material(
-        color: theme.functionKeyBg,
-        borderRadius: radius,
-        clipBehavior: Clip.antiAlias,
-        child: showSyllables
-            ? KeyedSubtree(
-                key: const ValueKey('nine_key_syllable_rail'),
-                child: ListView.separated(
-                  key: ValueKey<String>(controller.composingRaw),
-                  padding: const EdgeInsets.symmetric(vertical: 3, horizontal: 3),
-                  itemCount: syllables.length,
-                  separatorBuilder: (context, index) => Divider(
-                    height: 2,
-                    thickness: 0.6,
-                    indent: 6,
-                    endIndent: 6,
-                    color: theme.divider,
+      child: Container(
+        decoration: BoxDecoration(
+          color: theme.functionKeyBg,
+          borderRadius: radius,
+          border: theme.isPixel
+              ? Border.all(
+                  color: theme.functionKeyBorder,
+                  width: theme.keyBorderWidth,
+                )
+              : null,
+          boxShadow: theme.hardKeyShadow
+              ? [
+                  BoxShadow(
+                    color: theme.keyShadow,
+                    offset: const Offset(0, 2.4),
+                    blurRadius: 0,
                   ),
-                  itemBuilder: (context, index) {
-                    final syl = syllables[index];
-                    final selected = syl == locked;
-                    return Material(
-                      color: selected ? theme.accentKeyBg : Colors.transparent,
-                      borderRadius: BorderRadius.circular(8),
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(8),
-                        onTap: () => controller.toggleT9LockedSyllable(syl),
-                        child: SizedBox(
-                          height: 36,
-                          child: Center(
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 4),
-                              child: FittedBox(
-                                fit: BoxFit.scaleDown,
-                                child: Text(
-                                  syl,
-                                  maxLines: 1,
-                                  style: TextStyle(
-                                    fontSize: 14,
-                                    fontWeight: selected
-                                        ? FontWeight.w600
-                                        : FontWeight.w500,
-                                    color: selected
-                                        ? theme.accentKeyFg
-                                        : theme.keyFg,
+                ]
+              : null,
+        ),
+        child: Material(
+          color: Colors.transparent,
+          borderRadius: radius,
+          clipBehavior: Clip.antiAlias,
+          child: showSyllables
+              ? KeyedSubtree(
+                  key: const ValueKey('nine_key_syllable_rail'),
+                  child: ListView.separated(
+                    key: ValueKey<String>(controller.composingRaw),
+                    padding:
+                        const EdgeInsets.symmetric(vertical: 3, horizontal: 3),
+                    itemCount: syllables.length,
+                    separatorBuilder: (context, index) => Divider(
+                      height: 2,
+                      thickness: theme.isPixel ? 1.0 : 0.6,
+                      indent: 6,
+                      endIndent: 6,
+                      color: theme.divider,
+                    ),
+                    itemBuilder: (context, index) {
+                      final syl = syllables[index];
+                      final selected = syl == locked;
+                      return Material(
+                        color:
+                            selected ? theme.accentKeyBg : Colors.transparent,
+                        borderRadius: itemRadius,
+                        child: InkWell(
+                          borderRadius: itemRadius,
+                          onTap: () => controller.toggleT9LockedSyllable(syl),
+                          child: SizedBox(
+                            height: 36,
+                            child: Center(
+                              child: Padding(
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 4),
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(
+                                    syl,
+                                    maxLines: 1,
+                                    style: TextStyle(
+                                      fontSize: 14,
+                                      fontFamily: theme.keyFontFamily,
+                                      fontWeight: selected || theme.isPixel
+                                          ? FontWeight.w700
+                                          : FontWeight.w500,
+                                      color: selected
+                                          ? theme.accentKeyFg
+                                          : theme.keyFg,
+                                    ),
                                   ),
                                 ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                    );
-                  },
-                ),
-              )
-            : Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  for (var i = 0; i < _idlePunctuations.length; i++) ...[
-                    if (i > 0)
-                      Divider(
-                        height: 1,
-                        thickness: 0.6,
-                        indent: 8,
-                        endIndent: 8,
-                        color: theme.divider,
-                      ),
-                    Expanded(
-                      child: InkWell(
-                        onTap: () =>
-                            controller.onDirectTextKey(_idlePunctuations[i]),
-                        child: Center(
-                          child: Padding(
-                            padding: const EdgeInsets.only(left: 4),
-                            child: Text(
-                              _idlePunctuations[i],
-                              style: TextStyle(
-                                fontSize: 17,
-                                fontWeight: FontWeight.w400,
-                                color: theme.keyFg,
+                      );
+                    },
+                  ),
+                )
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (var i = 0; i < _idlePunctuations.length; i++) ...[
+                      if (i > 0)
+                        Divider(
+                          height: 1,
+                          thickness: theme.isPixel ? 1.0 : 0.6,
+                          indent: 8,
+                          endIndent: 8,
+                          color: theme.divider,
+                        ),
+                      Expanded(
+                        child: InkWell(
+                          onTap: () => controller
+                              .onDirectTextKey(_idlePunctuations[i]),
+                          child: Center(
+                            child: Padding(
+                              padding: const EdgeInsets.only(left: 4),
+                              child: Text(
+                                _idlePunctuations[i],
+                                style: TextStyle(
+                                  fontSize: 17,
+                                  fontFamily: theme.keyFontFamily,
+                                  fontWeight: theme.isPixel
+                                      ? FontWeight.w700
+                                      : FontWeight.w400,
+                                  color: theme.keyFg,
+                                ),
                               ),
                             ),
                           ),
                         ),
                       ),
-                    ),
+                    ],
                   ],
-                ],
-              ),
+                ),
+        ),
       ),
     );
   }
@@ -1281,13 +1466,22 @@ class _NineKeyBoard extends StatelessWidget {
                     ),
                   ),
                 )
-              : Text(
-                  letters,
-                  style: TextStyle(
-                    fontSize: 16.5,
-                    fontWeight: FontWeight.w500,
-                    letterSpacing: 1.2,
-                    color: theme.keyFg,
+              : Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      letters,
+                      maxLines: 1,
+                      softWrap: false,
+                      style: TextStyle(
+                        fontSize: theme.isPixel ? 14.5 : 16.5,
+                        fontWeight:
+                            theme.isPixel ? FontWeight.w400 : FontWeight.w500,
+                        letterSpacing: theme.isPixel ? 0.5 : 1.2,
+                        color: theme.keyFg,
+                      ),
+                    ),
                   ),
                 ),
     );

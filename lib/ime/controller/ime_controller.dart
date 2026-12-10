@@ -18,6 +18,7 @@ enum KeyboardLayout {
   numpad,
   emoji,
   editTools,
+  skinPicker,
 }
 
 enum ShiftMode {
@@ -111,8 +112,10 @@ class ImeController extends ChangeNotifier {
         ImeThemeMode.dark => true,
       };
 
-  ImeKeyboardTheme get theme =>
-      isDarkTheme ? ImeKeyboardTheme.dark : ImeKeyboardTheme.light;
+  ImeKeyboardTheme get theme => ImeKeyboardTheme.resolve(
+        skin: _settings.skin,
+        isDark: isDarkTheme,
+      );
 
   double get keyboardHeightDp =>
       _settings.keyboardHeightDp(isLandscape: _isLandscape);
@@ -560,6 +563,40 @@ class ImeController extends ChangeNotifier {
     }
   }
 
+  /// Switches the keyboard visual skin and persists the selection.
+  Future<void> setSkin(
+    ImeSkin skin, {
+    bool triggerFeedback = true,
+  }) async {
+    _triggerFeedbackIfNeeded(triggerFeedback, ImeFeedbackType.function);
+    if (_settings.skin == skin) return;
+    _settings = _settings.copyWith(skin: skin);
+    _syncNativeMetrics();
+    notifyListeners();
+    try {
+      await _bridge.saveSettings(_settings);
+    } catch (_) {
+      // Headless or test bridges may not persist settings.
+    }
+  }
+
+  /// Switches the keyboard theme brightness mode and persists the selection.
+  Future<void> setThemeMode(
+    ImeThemeMode mode, {
+    bool triggerFeedback = true,
+  }) async {
+    _triggerFeedbackIfNeeded(triggerFeedback, ImeFeedbackType.function);
+    if (_settings.themeMode == mode) return;
+    _settings = _settings.copyWith(themeMode: mode);
+    _syncNativeMetrics();
+    notifyListeners();
+    try {
+      await _bridge.saveSettings(_settings);
+    } catch (_) {
+      // Headless or test bridges may not persist settings.
+    }
+  }
+
   void toggleCandidatesExpanded({bool triggerFeedback = true}) {
     _triggerFeedbackIfNeeded(triggerFeedback, ImeFeedbackType.function);
     _candidatesExpanded = !_candidatesExpanded;
@@ -596,6 +633,15 @@ class ImeController extends ChangeNotifier {
     _layout = _layout == KeyboardLayout.editTools
         ? _primaryLayout()
         : KeyboardLayout.editTools;
+    notifyListeners();
+  }
+
+  void openSkinPanel({bool triggerFeedback = true}) {
+    _triggerFeedbackIfNeeded(triggerFeedback, ImeFeedbackType.function);
+    _candidatesExpanded = false;
+    _layout = _layout == KeyboardLayout.skinPicker
+        ? _primaryLayout()
+        : KeyboardLayout.skinPicker;
     notifyListeners();
   }
 

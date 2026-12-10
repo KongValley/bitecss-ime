@@ -112,9 +112,10 @@ class _EmojiPanelState extends State<EmojiPanel> {
                     final emoji = emojis[index];
                     return Material(
                       color: Colors.transparent,
-                      borderRadius: BorderRadius.circular(12),
+                      borderRadius: BorderRadius.circular(theme.chipBorderRadius),
                       child: InkWell(
-                        borderRadius: BorderRadius.circular(12),
+                        borderRadius:
+                            BorderRadius.circular(theme.chipBorderRadius),
                         onTap: () => controller.onEmojiSelected(emoji),
                         child: Center(
                           child: Text(
@@ -203,7 +204,7 @@ class _CategoryTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final radius = BorderRadius.circular(ImeKeyboardTheme.chipRadius);
+    final radius = BorderRadius.circular(theme.chipBorderRadius);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
       child: Material(
@@ -212,11 +213,19 @@ class _CategoryTab extends StatelessWidget {
         child: InkWell(
           onTap: onTap,
           borderRadius: radius,
-          child: Center(
-            child: Icon(
-              icon,
-              size: 20,
-              color: selected ? theme.accentKeyBg : theme.secondaryFg,
+          child: Container(
+            decoration: selected && theme.isPixel
+                ? BoxDecoration(
+                    borderRadius: radius,
+                    border: Border.all(color: theme.accentKeyBg, width: 1.5),
+                  )
+                : null,
+            child: Center(
+              child: Icon(
+                icon,
+                size: 20,
+                color: selected ? theme.accentKeyBg : theme.secondaryFg,
+              ),
             ),
           ),
         ),

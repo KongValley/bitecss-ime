@@ -481,9 +481,11 @@ void main() {
       expect(controller.t9LeadingSyllables, isEmpty);
     });
 
-    test('ImeSettings serializes and restores feedback fields', () {
+    test('ImeSettings serializes and restores feedback and skin fields', () {
       const original = ImeSettings(
         layoutMode: ImeLayoutMode.nineKey,
+        skin: ImeSkin.pixel,
+        themeMode: ImeThemeMode.dark,
         hapticEnabled: true,
         hapticStrength: ImeHapticStrength.strong,
         soundEnabled: false,
@@ -493,6 +495,8 @@ void main() {
       );
       final restored = ImeSettings.fromMap(original.toMap());
       expect(restored, original);
+      expect(restored.skin, ImeSkin.pixel);
+      expect(restored.themeMode, ImeThemeMode.dark);
       expect(restored.hapticStrength, ImeHapticStrength.strong);
       expect(restored.soundEnabled, isFalse);
       expect(restored.keyAnimationEnabled, isFalse);
@@ -506,6 +510,29 @@ void main() {
         restored.keyboardHeightDp(isLandscape: true),
         const ImeSettings().keyboardHeightDp(isLandscape: true) + 34,
       );
+    });
+
+    test('setSkin and setThemeMode update resolved theme, system bar, and persist', () async {
+      expect(controller.settings.skin, ImeSkin.classic);
+      expect(controller.theme.isPixel, isFalse);
+
+      await controller.setSkin(ImeSkin.pixel);
+      expect(controller.settings.skin, ImeSkin.pixel);
+      expect(controller.theme.isPixel, isTrue);
+      expect(controller.theme.keyBorderRadius, 0);
+      expect(bridge.savedSettings.skin, ImeSkin.pixel);
+      expect(bridge.lastBarColor, controller.theme.backdrop.toARGB32());
+
+      await controller.setThemeMode(ImeThemeMode.dark);
+      expect(controller.isDarkTheme, isTrue);
+      expect(controller.theme.isPixel, isTrue);
+      expect(bridge.savedSettings.themeMode, ImeThemeMode.dark);
+      expect(bridge.lastBarColor, controller.theme.backdrop.toARGB32());
+
+      controller.openSkinPanel();
+      expect(controller.layout, KeyboardLayout.skinPicker);
+      controller.openSkinPanel();
+      expect(controller.layout, KeyboardLayout.zhQwerty);
     });
   });
 }

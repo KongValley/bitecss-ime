@@ -54,7 +54,7 @@ void main() {
         debugShowCheckedModeBanner: false,
         theme: ThemeData(
           useMaterial3: true,
-          fontFamilyFallback: const ['Segoe UI Emoji'],
+          fontFamilyFallback: const ['Roboto', 'Segoe UI Emoji'],
         ),
         home: Scaffold(
           backgroundColor: const Color(0xFF20242C),
@@ -200,6 +200,61 @@ void main() {
       settings: const ImeSettings(bottomClipboardBarEnabled: true),
     );
     await snap(tester, key, '18_bottom_clipboard_qwerty_light');
+  });
+
+  testWidgets('pixel skin boards', (tester) async {
+    final key = GlobalKey();
+    const pixelSettings = ImeSettings(skin: ImeSkin.pixel);
+
+    var controller = await pumpKeyboard(
+      tester,
+      boundaryKey: key,
+      settings: pixelSettings,
+    );
+    await snap(tester, key, '19_pixel_qwerty_light');
+
+    for (final ch in 'nihao'.split('')) {
+      await controller.onCharacterKey(ch);
+    }
+    await tester.pumpAndSettle();
+    await snap(tester, key, '20_pixel_composing_light');
+
+    controller = await pumpKeyboard(
+      tester,
+      boundaryKey: key,
+      dark: true,
+      settings: pixelSettings,
+    );
+    await snap(tester, key, '21_pixel_qwerty_dark');
+
+    controller.openSkinPanel();
+    await tester.pumpAndSettle();
+    await snap(tester, key, '22_pixel_skin_panel_dark');
+
+    controller = await pumpKeyboard(
+      tester,
+      boundaryKey: key,
+      settings: const ImeSettings(
+        skin: ImeSkin.pixel,
+        layoutMode: ImeLayoutMode.nineKey,
+      ),
+    );
+    await snap(tester, key, '23_pixel_ninekey_light');
+
+    await controller.toggleClipboardPopup(anchorRight: true);
+    await tester.pumpAndSettle();
+    await snap(tester, key, '24_pixel_clipboard_light');
+
+    controller = await pumpKeyboard(
+      tester,
+      boundaryKey: key,
+      dark: true,
+      settings: pixelSettings,
+    );
+    await controller.toggleLanguage();
+    controller.onShiftPressed();
+    await tester.pumpAndSettle();
+    await snap(tester, key, '25_pixel_english_upper_dark');
   });
 }
 
