@@ -17,6 +17,11 @@ object ImeSettingsStore {
     private const val KEY_LAYOUT_MODE = "layoutMode"
     private const val KEY_CLIPBOARD_ENABLED = "clipboardEnabled"
     private const val KEY_BOTTOM_CLIPBOARD_BAR_ENABLED = "bottomClipboardBarEnabled"
+    private const val KEY_TYPING_MEMORY_ENABLED = "typingMemoryEnabled"
+    private const val KEY_HIDE_COMPOSING_TEXT = "hideComposingText"
+    private const val KEY_SECURE_WINDOW_ENABLED = "secureWindowEnabled"
+    private const val KEY_BLOCK_ACCESSIBILITY_SCRAPE = "blockAccessibilityScrape"
+    private const val KEY_INCOGNITO_MODE = "incognitoMode"
 
     fun interface Listener {
         fun onSettingsChanged(settings: Map<String, Any>)
@@ -47,6 +52,11 @@ object ImeSettingsStore {
             KEY_LAYOUT_MODE to (prefs.getString(KEY_LAYOUT_MODE, "qwerty") ?: "qwerty"),
             KEY_CLIPBOARD_ENABLED to prefs.getBoolean(KEY_CLIPBOARD_ENABLED, true),
             KEY_BOTTOM_CLIPBOARD_BAR_ENABLED to prefs.getBoolean(KEY_BOTTOM_CLIPBOARD_BAR_ENABLED, false),
+            KEY_TYPING_MEMORY_ENABLED to prefs.getBoolean(KEY_TYPING_MEMORY_ENABLED, true),
+            KEY_HIDE_COMPOSING_TEXT to prefs.getBoolean(KEY_HIDE_COMPOSING_TEXT, true),
+            KEY_SECURE_WINDOW_ENABLED to prefs.getBoolean(KEY_SECURE_WINDOW_ENABLED, true),
+            KEY_BLOCK_ACCESSIBILITY_SCRAPE to prefs.getBoolean(KEY_BLOCK_ACCESSIBILITY_SCRAPE, true),
+            KEY_INCOGNITO_MODE to prefs.getBoolean(KEY_INCOGNITO_MODE, false),
         )
     }
 
@@ -100,6 +110,21 @@ object ImeSettingsStore {
         }
         (values[KEY_BOTTOM_CLIPBOARD_BAR_ENABLED] as? Boolean)?.let {
             editor.putBoolean(KEY_BOTTOM_CLIPBOARD_BAR_ENABLED, it)
+        }
+        (values[KEY_TYPING_MEMORY_ENABLED] as? Boolean)?.let {
+            editor.putBoolean(KEY_TYPING_MEMORY_ENABLED, it)
+        }
+        (values[KEY_HIDE_COMPOSING_TEXT] as? Boolean)?.let {
+            editor.putBoolean(KEY_HIDE_COMPOSING_TEXT, it)
+        }
+        (values[KEY_SECURE_WINDOW_ENABLED] as? Boolean)?.let {
+            editor.putBoolean(KEY_SECURE_WINDOW_ENABLED, it)
+        }
+        (values[KEY_BLOCK_ACCESSIBILITY_SCRAPE] as? Boolean)?.let {
+            editor.putBoolean(KEY_BLOCK_ACCESSIBILITY_SCRAPE, it)
+        }
+        (values[KEY_INCOGNITO_MODE] as? Boolean)?.let {
+            editor.putBoolean(KEY_INCOGNITO_MODE, it)
         }
         editor.apply()
 

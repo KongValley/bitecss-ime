@@ -3,6 +3,7 @@ import 'dart:isolate';
 import 'package:flutter/foundation.dart';
 import 'package:pinyin/pinyin.dart';
 
+import '../../shared/ime_models.dart';
 import 'pinyin_data.dart';
 import 'pinyin_syllables.dart';
 import 't9.dart';
@@ -74,18 +75,45 @@ class PinyinEngine {
     _buildInitialIndexes();
   }
 
+  static const int maxMemoryEntries = 1000;
+  static const int maxBigramEntries = 500;
+
   final Map<String, List<String>> _tier2Chars = {};
   final Map<String, List<String>> _tier2Phrases = {};
   final Set<String> _commonTier2PhraseKeys = {};
   final Map<String, List<_PhraseEntry>> _prefixPhraseIndex = {};
   final Map<String, List<_PhraseEntry>> _initialPhraseIndex = {};
   final Map<String, List<_PhraseEntry>> _t9InitialPhraseIndex = {};
-  final Map<String, int> _userFrequency = {};
+
+  final Map<String, TypingMemoryEntry> _memoryEntries = {};
+  final Map<String, List<String>> _userPhrasesByKey = {};
+  final Map<String, List<_PhraseEntry>> _userPrefixPhraseIndex = {};
+  final Map<String, List<_PhraseEntry>> _userInitialPhraseIndex = {};
+  final Map<String, List<_PhraseEntry>> _userT9InitialPhraseIndex = {};
+  final Map<String, Map<String, TypingBigramEntry>> _bigrams = {};
+
+  bool memoryEnabled = true;
+  int _lastTimestamp = 0;
 
   bool _isWarmedUp = false;
   Future<void>? _warmUpFuture;
 
   bool get isWarmedUp => _isWarmedUp;
+
+  bool get _hasActiveMemory =>
+      memoryEnabled && (_memoryEntries.isNotEmpty || _bigrams.isNotEmpty);
+
+  int _nextTimestamp(int? timestampMs) {
+    if (timestampMs != null && timestampMs > 0) {
+      if (timestampMs > _lastTimestamp) {
+        _lastTimestamp = timestampMs;
+      }
+      return timestampMs;
+    }
+    final now = DateTime.now().millisecondsSinceEpoch;
+    _lastTimestamp = now > _lastTimestamp ? now : _lastTimestamp + 1;
+    return _lastTimestamp;
+  }
 
   void _buildInitialIndexes() {
     for (final entry in kTier1PinyinPhrases.entries) {
@@ -252,12 +280,335 @@ class PinyinEngine {
     return totalRank <= chars.length * 6;
   }
 
-  void recordSelection(PinyinCandidate candidate) {
-    final boostKey = '${candidate.pinyinKey}|${candidate.text}';
-    _userFrequency[boostKey] = (_userFrequency[boostKey] ?? 0) + 1;
+  void loadTypingMemory(TypingMemorySnapshot snapshot) {
+    _memoryEntries.clear();
+    _bigrams.clear();
+    var maxTs = _lastTimestamp;
+
+    for (final entry in snapshot.entries) {
+      final cleanKey = entry.pinyinKey.trim().toLowerCase();
+      final cleanText = entry.text.trim();
+      if (cleanKey.isEmpty || cleanText.isEmpty) continue;
+      final normalized = entry.copyWith(
+        pinyinKey: cleanKey,
+        text: cleanText,
+        count: entry.count < 1 ? 1 : entry.count,
+      );
+      _memoryEntries[normalized.id] = normalized;
+      if (normalized.lastUsed > maxTs) maxTs = normalized.lastUsed;
+    }
+
+    for (final bigram in snapshot.bigrams) {
+      final prev = bigram.prevText.trim();
+      final next = bigram.nextText.trim();
+      if (!_isValidBigramToken(prev) || !_isValidBigramToken(next)) continue;
+      final normalized = bigram.copyWith(
+        prevText: prev,
+        nextText: next,
+        count: bigram.count < 1 ? 1 : bigram.count,
+      );
+      _bigrams.putIfAbsent(prev, () => {})[next] = normalized;
+      if (normalized.lastUsed > maxTs) maxTs = normalized.lastUsed;
+    }
+
+    _lastTimestamp = maxTs;
+    _trimMemoryEntries();
+    _trimBigramEntries();
+    _rebuildUserPhraseIndexes();
   }
 
-  List<PinyinCandidate> query(String rawInput, {int maxResults = 60}) {
+  TypingMemorySnapshot exportTypingMemory({
+    List<String> recentEmojis = const [],
+  }) {
+    final entries = _memoryEntries.values.toList()
+      ..sort((a, b) {
+        final byCount = b.count.compareTo(a.count);
+        if (byCount != 0) return byCount;
+        return b.lastUsed.compareTo(a.lastUsed);
+      });
+    final bigrams = <TypingBigramEntry>[
+      for (final map in _bigrams.values) ...map.values,
+    ]..sort((a, b) {
+        final byCount = b.count.compareTo(a.count);
+        if (byCount != 0) return byCount;
+        return b.lastUsed.compareTo(a.lastUsed);
+      });
+    return TypingMemorySnapshot(
+      entries: List.unmodifiable(entries),
+      bigrams: List.unmodifiable(bigrams),
+      recentEmojis: List.unmodifiable(recentEmojis),
+    );
+  }
+
+  void clearTypingMemory() {
+    _memoryEntries.clear();
+    _bigrams.clear();
+    _clearUserPhraseIndexes();
+  }
+
+  void removeMemoryEntry(String pinyinKey, String text) {
+    final cleanKey = pinyinKey.trim().toLowerCase();
+    final cleanText = text.trim();
+    if (cleanKey.isEmpty || cleanText.isEmpty) return;
+    final removed = _memoryEntries.remove('$cleanKey|$cleanText');
+    if (removed == null) return;
+    if (removed.isUserPhrase) {
+      _rebuildUserPhraseIndexes();
+    }
+    final stillHasText = _memoryEntries.values.any((e) => e.text == cleanText);
+    if (!stillHasText) {
+      _bigrams.remove(cleanText);
+      for (final map in _bigrams.values) {
+        map.remove(cleanText);
+      }
+      _bigrams.removeWhere((_, map) => map.isEmpty);
+    }
+  }
+
+  TypingMemoryEntry? recordSelection(
+    PinyinCandidate candidate, {
+    int? timestampMs,
+    String? previousText,
+  }) {
+    if (!memoryEnabled) return null;
+    final cleanKey = candidate.pinyinKey.trim().toLowerCase();
+    final cleanText = candidate.text.trim();
+    if (cleanKey.isEmpty || cleanText.isEmpty) return null;
+
+    final now = _nextTimestamp(timestampMs);
+    final id = '$cleanKey|$cleanText';
+    final existing = _memoryEntries[id];
+    final shouldBeUserPhrase = (existing?.isUserPhrase ?? false) ||
+        (_isEligibleCustomPhrase(cleanKey, cleanText) &&
+            !_existsInBuiltInPhrases(cleanKey, cleanText));
+
+    final updated = TypingMemoryEntry(
+      pinyinKey: cleanKey,
+      text: cleanText,
+      count: (existing?.count ?? 0) + 1,
+      lastUsed: now,
+      isUserPhrase: shouldBeUserPhrase,
+    );
+    _memoryEntries[id] = updated;
+    if (updated.isUserPhrase && (existing == null || !existing.isUserPhrase)) {
+      _indexUserPhrase(cleanKey, cleanText);
+    }
+    if (_memoryEntries.length > maxMemoryEntries) {
+      _trimMemoryEntries();
+      _rebuildUserPhraseIndexes();
+    }
+
+    if (previousText != null && previousText.isNotEmpty) {
+      recordBigram(previousText, cleanText, timestampMs: now);
+    }
+    return updated;
+  }
+
+  /// Records a multi-syllable phrase formed by selecting consecutive segments
+  /// within a single composing session (e.g. `王` + `小` + `明` -> `王小明`).
+  TypingMemoryEntry? recordUserPhrase(
+    String pinyinKey,
+    String text, {
+    int? timestampMs,
+    String? previousText,
+  }) {
+    if (!memoryEnabled) return null;
+    final cleanKey = pinyinKey.trim().toLowerCase();
+    final cleanText = text.trim();
+    if (!_isEligibleCustomPhrase(cleanKey, cleanText)) return null;
+
+    final now = _nextTimestamp(timestampMs);
+    final id = '$cleanKey|$cleanText';
+    final existing = _memoryEntries[id];
+    final isCustom = (existing?.isUserPhrase ?? false) ||
+        !_existsInBuiltInPhrases(cleanKey, cleanText);
+
+    final updated = TypingMemoryEntry(
+      pinyinKey: cleanKey,
+      text: cleanText,
+      count: (existing?.count ?? 0) + 1,
+      lastUsed: now,
+      isUserPhrase: isCustom,
+    );
+    _memoryEntries[id] = updated;
+    if (updated.isUserPhrase && (existing == null || !existing.isUserPhrase)) {
+      _indexUserPhrase(cleanKey, cleanText);
+    }
+    if (_memoryEntries.length > maxMemoryEntries) {
+      _trimMemoryEntries();
+      _rebuildUserPhraseIndexes();
+    }
+
+    if (previousText != null && previousText.isNotEmpty) {
+      recordBigram(previousText, cleanText, timestampMs: now);
+    }
+    return updated;
+  }
+
+  void recordBigram(
+    String prevText,
+    String nextText, {
+    int? timestampMs,
+  }) {
+    if (!memoryEnabled) return;
+    final prev = prevText.trim();
+    final next = nextText.trim();
+    if (!_isValidBigramToken(prev) || !_isValidBigramToken(next)) return;
+
+    final now = _nextTimestamp(timestampMs);
+    final bucket = _bigrams.putIfAbsent(prev, () => {});
+    final existing = bucket[next];
+    bucket[next] = TypingBigramEntry(
+      prevText: prev,
+      nextText: next,
+      count: (existing?.count ?? 0) + 1,
+      lastUsed: now,
+    );
+    _trimBigramEntries();
+  }
+
+  bool _existsInBuiltInPhrases(String key, String word) {
+    final tier1 = kTier1PinyinPhrases[key];
+    if (tier1 != null && tier1.contains(word)) return true;
+    final tier2 = _tier2Phrases[key];
+    if (tier2 != null && tier2.contains(word)) return true;
+    return false;
+  }
+
+  static bool _isEligibleCustomPhrase(String key, String text) {
+    final parts = key.split("'");
+    if (parts.length < 2 || parts.length > 8) return false;
+    for (final syl in parts) {
+      if (!kValidPinyinSyllables.contains(syl)) return false;
+    }
+    final runes = text.runes.toList();
+    if (runes.length != parts.length) return false;
+    for (final code in runes) {
+      if (code < 0x4E00 || code > 0x9FA5) return false;
+    }
+    return true;
+  }
+
+  static bool _isValidBigramToken(String token) {
+    if (token.isEmpty) return false;
+    final runes = token.runes.toList();
+    if (runes.isEmpty || runes.length > 4) return false;
+    for (final code in runes) {
+      if (code < 0x4E00 || code > 0x9FA5) return false;
+    }
+    return true;
+  }
+
+  void _clearUserPhraseIndexes() {
+    _userPhrasesByKey.clear();
+    _userPrefixPhraseIndex.clear();
+    _userInitialPhraseIndex.clear();
+    _userT9InitialPhraseIndex.clear();
+  }
+
+  void _rebuildUserPhraseIndexes() {
+    _clearUserPhraseIndexes();
+    for (final entry in _memoryEntries.values) {
+      if (entry.isUserPhrase &&
+          _isEligibleCustomPhrase(entry.pinyinKey, entry.text)) {
+        _indexUserPhrase(entry.pinyinKey, entry.text);
+      }
+    }
+  }
+
+  void _indexUserPhrase(String key, String word) {
+    final list = _userPhrasesByKey.putIfAbsent(key, () => []);
+    if (list.contains(word)) return;
+    list.add(word);
+
+    // Only register index pointers once per distinct key (pointing at the live
+    // mutable list in `_userPhrasesByKey[key]`).
+    if (list.length > 1) return;
+
+    final parts = key.split("'");
+    if (parts.length < 2) return;
+    final firstPrefix = parts.first.substring(0, 1);
+    final initials = parts.map((p) => p.substring(0, 1)).join();
+    final entry = _PhraseEntry(key: key, syllables: parts, words: list);
+    _userPrefixPhraseIndex.putIfAbsent(firstPrefix, () => []).add(entry);
+    if (parts.length <= 6) {
+      _userInitialPhraseIndex.putIfAbsent(initials, () => []).add(entry);
+    }
+    if (parts.length <= 4) {
+      final t9Initials = t9DigitsOf(initials);
+      if (t9Initials.isNotEmpty) {
+        _userT9InitialPhraseIndex.putIfAbsent(t9Initials, () => []).add(entry);
+      }
+    }
+  }
+
+  void _trimMemoryEntries() {
+    if (_memoryEntries.length <= maxMemoryEntries) return;
+    final sorted = _memoryEntries.values.toList()
+      ..sort((a, b) {
+        final scoreA = a.count * 10 + (a.isUserPhrase ? 20 : 0);
+        final scoreB = b.count * 10 + (b.isUserPhrase ? 20 : 0);
+        if (scoreA != scoreB) return scoreB.compareTo(scoreA);
+        return b.lastUsed.compareTo(a.lastUsed);
+      });
+    _memoryEntries
+      ..clear()
+      ..addEntries(
+        sorted.take(maxMemoryEntries).map((e) => MapEntry(e.id, e)),
+      );
+  }
+
+  void _trimBigramEntries() {
+    var total = 0;
+    for (final map in _bigrams.values) {
+      total += map.length;
+    }
+    if (total <= maxBigramEntries) return;
+    final all = <TypingBigramEntry>[
+      for (final map in _bigrams.values) ...map.values,
+    ]..sort((a, b) {
+        final byCount = b.count.compareTo(a.count);
+        if (byCount != 0) return byCount;
+        return b.lastUsed.compareTo(a.lastUsed);
+      });
+    _bigrams.clear();
+    for (final entry in all.take(maxBigramEntries)) {
+      _bigrams.putIfAbsent(entry.prevText, () => {})[entry.nextText] = entry;
+    }
+  }
+
+  int _candidateMemoryScore(
+    String key,
+    String text, {
+    String? contextWord,
+  }) {
+    if (!memoryEnabled) return 0;
+    final entry = _memoryEntries['$key|$text'];
+    final freqScore = (entry?.count ?? 0) * 10;
+    final bigramCount = (contextWord != null && contextWord.isNotEmpty)
+        ? (_bigrams[contextWord]?[text]?.count ?? 0)
+        : 0;
+    return freqScore + bigramCount * 15;
+  }
+
+  int _candidateLastUsed(
+    String key,
+    String text, {
+    String? contextWord,
+  }) {
+    if (!memoryEnabled) return 0;
+    final entryTs = _memoryEntries['$key|$text']?.lastUsed ?? 0;
+    final bigramTs = (contextWord != null && contextWord.isNotEmpty)
+        ? (_bigrams[contextWord]?[text]?.lastUsed ?? 0)
+        : 0;
+    return entryTs >= bigramTs ? entryTs : bigramTs;
+  }
+
+  List<PinyinCandidate> query(
+    String rawInput, {
+    int maxResults = 60,
+    String? contextWord,
+  }) {
     final normalized = rawInput.toLowerCase();
     if (normalized.isEmpty) return const [];
     if (segmentPinyin(normalized).syllables.isEmpty) return const [];
@@ -267,6 +618,7 @@ class PinyinEngine {
       inputLength: normalized.length,
       letters: normalized,
       maxResults: maxResults,
+      contextWord: contextWord,
     );
   }
 
@@ -282,6 +634,7 @@ class PinyinEngine {
     String digits, {
     String? lockedSyllable,
     int maxResults = 100,
+    String? contextWord,
   }) {
     final normalized = _normalizeT9Input(digits);
     if (normalized.isEmpty) {
@@ -323,7 +676,11 @@ class PinyinEngine {
               !normalized.contains("'") &&
               normalized.length >= 2 &&
               normalized.length <= 4
-          ? _lookupT9Jianpin(normalized, maxResults: maxResults)
+          ? _lookupT9Jianpin(
+              normalized,
+              maxResults: maxResults,
+              contextWord: contextWord,
+            )
           : const <PinyinCandidate>[];
       return T9DecodeResult(
         display: jianpinCandidates.isNotEmpty
@@ -343,6 +700,7 @@ class PinyinEngine {
           : '',
       t9: true,
       maxResults: maxResults,
+      contextWord: contextWord,
     );
 
     var display = primary.hasUnrecognizedTail &&
@@ -359,7 +717,8 @@ class PinyinEngine {
         candidates.first.consumedLength == normalized.length &&
         candidates.first.pinyinKey != display &&
         candidates.first.pinyinKey.split("'").length == normalized.length &&
-        !kTier1PinyinPhrases.containsKey(primary.key)) {
+        !kTier1PinyinPhrases.containsKey(primary.key) &&
+        !_hasUserPhraseForKey(primary.key)) {
       display = candidates.first.pinyinKey;
     }
 
@@ -373,26 +732,41 @@ class PinyinEngine {
   List<PinyinCandidate> _lookupT9Jianpin(
     String digits, {
     int maxResults = 12,
+    String? contextWord,
   }) {
-    final entries = _t9InitialPhraseIndex[digits];
-    if (entries == null || entries.isEmpty) return const [];
+    final userEntries = memoryEnabled ? _userT9InitialPhraseIndex[digits] : null;
+    final builtInEntries = _t9InitialPhraseIndex[digits];
+    if ((userEntries == null || userEntries.isEmpty) &&
+        (builtInEntries == null || builtInEntries.isEmpty)) {
+      return const [];
+    }
     final results = <PinyinCandidate>[];
     final seen = <String>{};
-    for (final entry in entries) {
-      for (final word in _sortByFrequency(entry.key, entry.words)) {
-        if (results.length >= maxResults) return results;
-        if (seen.add(word)) {
-          results.add(
-            PinyinCandidate(
-              text: word,
-              consumedLength: digits.length,
-              pinyinKey: entry.key,
-              isPhrase: true,
-            ),
-          );
+    void collect(List<_PhraseEntry>? entries) {
+      if (entries == null) return;
+      for (final entry in entries) {
+        for (final word in _sortByFrequency(
+          entry.key,
+          entry.words,
+          contextWord: contextWord,
+        )) {
+          if (results.length >= maxResults) return;
+          if (seen.add(word)) {
+            results.add(
+              PinyinCandidate(
+                text: word,
+                consumedLength: digits.length,
+                pinyinKey: entry.key,
+                isPhrase: true,
+              ),
+            );
+          }
         }
       }
     }
+
+    collect(userEntries);
+    collect(builtInEntries);
     return results;
   }
 
@@ -612,19 +986,37 @@ class PinyinEngine {
     );
   }
 
-  /// Bonus for the best dictionary phrase (2-4 syllables) ending at the last
-  /// syllable of [syllables]. Curated Tier-1 phrases can promote multi-syllable
-  /// words like `xi'an` over `xian`, whereas only common Tier-2 phrases break
-  /// ties among equal-syllable-count segmentations so archaic words cannot
-  /// hijack high-frequency syllables (e.g. `沨沨` vs `等等` or `守蕃` vs `收到`).
+  bool _hasUserPhraseForKey(String key) {
+    if (!memoryEnabled) return false;
+    final list = _userPhrasesByKey[key];
+    return list != null && list.isNotEmpty;
+  }
+
+  /// Bonus for the best dictionary or user-learned phrase ending at the last
+  /// syllable of [syllables]. Curated Tier-1 and learned user phrases can
+  /// promote multi-syllable words like `xi'an` over `xian`, whereas only common
+  /// Tier-2 phrases break ties among equal-syllable-count segmentations so
+  /// archaic words cannot hijack high-frequency syllables.
   double _t9PhraseBonus(List<String> syllables) {
     final total = syllables.length;
-    final maxSpan = total < 4 ? total : 4;
     var best = 0.0;
+    if (memoryEnabled && _userPhrasesByKey.isNotEmpty) {
+      final userMaxSpan = total < 6 ? total : 6;
+      for (var span = userMaxSpan; span >= 2; span--) {
+        final key = syllables.sublist(total - span).join("'");
+        if (_hasUserPhraseForKey(key)) {
+          best = 2.3 * span;
+          break;
+        }
+      }
+    }
+    final maxSpan = total < 4 ? total : 4;
     for (var span = maxSpan; span >= 2; span--) {
       final key = syllables.sublist(total - span).join("'");
       if (kTier1PinyinPhrases.containsKey(key)) {
-        best = 2.1 * span;
+        if (2.1 * span > best) {
+          best = 2.1 * span;
+        }
         break;
       }
       if (_commonTier2PhraseKeys.contains(key) && 0.25 * span > best) {
@@ -637,10 +1029,16 @@ class PinyinEngine {
   /// Tier-2 phrases ranked by character frequency proxy (pre-sorted during
   /// warm-up, with user-frequency boosts applied), capped to avoid crowding
   /// the 9-key candidate bar.
-  List<String> _t9RankedTier2Phrases(String key, {int limit = 3}) {
+  List<String> _t9RankedTier2Phrases(
+    String key, {
+    int limit = 3,
+    String? contextWord,
+  }) {
     final tier2 = _tier2Phrases[key];
     if (tier2 == null || tier2.isEmpty) return const [];
-    return _sortByFrequency(key, tier2).take(limit).toList();
+    return _sortByFrequency(key, tier2, contextWord: contextWord)
+        .take(limit)
+        .toList();
   }
 
   List<PinyinCandidate> _querySegmentations(
@@ -649,6 +1047,7 @@ class PinyinEngine {
     required String letters,
     bool t9 = false,
     int maxResults = 60,
+    String? contextWord,
   }) {
     final results = <PinyinCandidate>[];
     final seenTexts = <String>{};
@@ -666,13 +1065,46 @@ class PinyinEngine {
 
     // 1. Exact full-input phrase matches across valid segmentations.
     if (t9) {
-      // 1a. Curated Tier-1 phrases first across all full segmentations.
+      // 1a. User-learned phrases, curated Tier-1 phrases, and user-boosted
+      // Tier-2 phrases first across all full segmentations.
       for (final seg in segmentations) {
         if (seg.hasTrailingPartial || seg.hasUnrecognizedTail) continue;
+        final userWords = memoryEnabled ? _userPhrasesByKey[seg.key] : null;
         final tier1 = kTier1PinyinPhrases[seg.key];
-        if (tier1 == null || tier1.isEmpty) continue;
+        final tier2 = _tier2Phrases[seg.key];
+        final boostedTier2 = (_hasActiveMemory && tier2 != null)
+            ? [
+                for (final word in tier2)
+                  if (_candidateMemoryScore(
+                        seg.key,
+                        word,
+                        contextWord: contextWord,
+                      ) >
+                      0)
+                    word,
+              ]
+            : const <String>[];
+        if ((userWords == null || userWords.isEmpty) &&
+            (tier1 == null || tier1.isEmpty) &&
+            boostedTier2.isEmpty) {
+          continue;
+        }
         hasTier1ExactMatch = true;
-        for (final word in _sortByFrequency(seg.key, tier1).take(8)) {
+        final combined = <String>[
+          ...?userWords,
+          ...?tier1,
+          ...boostedTier2,
+        ];
+        final unique = <String>[];
+        final seenKeyWords = <String>{};
+        for (final word in combined) {
+          if (seenKeyWords.add(word)) unique.add(word);
+        }
+        for (final word in _sortByFrequency(
+          seg.key,
+          unique,
+          contextWord: contextWord,
+        ).take(8)) {
           addCandidate(
             PinyinCandidate(
               text: word,
@@ -690,7 +1122,11 @@ class PinyinEngine {
           primarySyllableCount >= 2 &&
           letters.length >= 3 &&
           letters.length <= 4) {
-        for (final candidate in _lookupT9Jianpin(letters, maxResults: 8)) {
+        for (final candidate in _lookupT9Jianpin(
+          letters,
+          maxResults: 8,
+          contextWord: contextWord,
+        )) {
           addCandidate(candidate);
         }
       }
@@ -699,7 +1135,10 @@ class PinyinEngine {
       for (final seg in segmentations) {
         if (seg.hasTrailingPartial || seg.hasUnrecognizedTail) continue;
         if (seg.syllables.length > primarySyllableCount) continue;
-        for (final word in _t9RankedTier2Phrases(seg.key)) {
+        for (final word in _t9RankedTier2Phrases(
+          seg.key,
+          contextWord: contextWord,
+        )) {
           addCandidate(
             PinyinCandidate(
               text: word,
@@ -715,7 +1154,11 @@ class PinyinEngine {
         if (seg.hasTrailingPartial || seg.hasUnrecognizedTail) continue;
         final words = _lookupExactPhrases(seg.key);
         if (words.isEmpty) continue;
-        for (final word in _sortByFrequency(seg.key, words)) {
+        for (final word in _sortByFrequency(
+          seg.key,
+          words,
+          contextWord: contextWord,
+        )) {
           addCandidate(
             PinyinCandidate(
               text: word,
@@ -756,7 +1199,10 @@ class PinyinEngine {
         for (var i = 0; i < fullSegs.length && composedCount < 4; i++) {
           if (bestCoverage >= 2 && coverages[i] < bestCoverage) continue;
           final seg = fullSegs[i];
-          final composed = _composeSentence(seg.syllables);
+          final composed = _composeSentence(
+            seg.syllables,
+            contextWord: contextWord,
+          );
           if (composed != null && composed.isNotEmpty) {
             addCandidate(
               PinyinCandidate(
@@ -771,10 +1217,14 @@ class PinyinEngine {
         }
       }
     } else if (!kTier1PinyinPhrases.containsKey(primary.key) &&
+        !_hasUserPhraseForKey(primary.key) &&
         primary.syllables.length >= 2 &&
         !primary.hasTrailingPartial &&
         !primary.hasUnrecognizedTail) {
-      final composed = _composeSentence(primary.syllables);
+      final composed = _composeSentence(
+        primary.syllables,
+        contextWord: contextWord,
+      );
       if (composed != null && composed.isNotEmpty) {
         addCandidate(
           PinyinCandidate(
@@ -795,7 +1245,10 @@ class PinyinEngine {
               seg.syllables.length > primarySyllableCount)) {
         continue;
       }
-      final prefixMatches = _lookupPrefixPhrases(seg.syllables);
+      final prefixMatches = _lookupPrefixPhrases(
+        seg.syllables,
+        contextWord: contextWord,
+      );
       for (final match in (t9 ? prefixMatches.take(10) : prefixMatches)) {
         addCandidate(
           PinyinCandidate(
@@ -811,21 +1264,48 @@ class PinyinEngine {
     // 4. Initial-letter abbreviation matches (简拼, e.g. `nh` -> `你好`, `zg` -> `中国`).
     if (!t9 &&
         letters.length >= 2 &&
-        letters.length <= 4 &&
+        letters.length <= 6 &&
         !letters.contains("'") &&
         !kValidPinyinSyllables.contains(letters)) {
-      final initialEntries = _initialPhraseIndex[letters];
-      if (initialEntries != null) {
-        for (final entry in initialEntries) {
-          for (final word in _sortByFrequency(entry.key, entry.words)) {
-            addCandidate(
-              PinyinCandidate(
-                text: word,
-                consumedLength: inputLength,
-                pinyinKey: entry.key,
-                isPhrase: true,
-              ),
-            );
+      if (memoryEnabled) {
+        final userInitialEntries = _userInitialPhraseIndex[letters];
+        if (userInitialEntries != null) {
+          for (final entry in userInitialEntries) {
+            for (final word in _sortByFrequency(
+              entry.key,
+              entry.words,
+              contextWord: contextWord,
+            )) {
+              addCandidate(
+                PinyinCandidate(
+                  text: word,
+                  consumedLength: inputLength,
+                  pinyinKey: entry.key,
+                  isPhrase: true,
+                ),
+              );
+            }
+          }
+        }
+      }
+      if (letters.length <= 4) {
+        final initialEntries = _initialPhraseIndex[letters];
+        if (initialEntries != null) {
+          for (final entry in initialEntries) {
+            for (final word in _sortByFrequency(
+              entry.key,
+              entry.words,
+              contextWord: contextWord,
+            )) {
+              addCandidate(
+                PinyinCandidate(
+                  text: word,
+                  consumedLength: inputLength,
+                  pinyinKey: entry.key,
+                  isPhrase: true,
+                ),
+              );
+            }
           }
         }
       }
@@ -833,8 +1313,8 @@ class PinyinEngine {
 
     // 5. Partial prefix phrases from leading syllables (e.g. `shurufa` -> `输入`
     // consuming `shuru`, `nihaoma` -> `你好` consuming `nihao`).
-    // Prefer curated Tier-1 prefix phrases first, then common Tier-2 prefixes
-    // on the primary segmentation so rare/archaic Tier-2 entries never intrude.
+    // Prefer user phrases and curated Tier-1 prefix phrases first, then common
+    // Tier-2 prefixes on the primary segmentation so rare entries never intrude.
     final minPrefixConsumed =
         t9 && primary.endIndices.isNotEmpty ? primary.endIndices.first : 0;
     for (final seg in segmentations) {
@@ -844,9 +1324,16 @@ class PinyinEngine {
         final subKey = seg.syllables.sublist(0, len).join("'");
         final consumed = seg.endIndices[len - 1];
         if (t9 && consumed < minPrefixConsumed) continue;
+        final userPrefix = memoryEnabled ? _userPhrasesByKey[subKey] : null;
         final tier1 = kTier1PinyinPhrases[subKey];
-        if (tier1 != null && tier1.isNotEmpty) {
-          final sorted = _sortByFrequency(subKey, tier1);
+        if ((userPrefix != null && userPrefix.isNotEmpty) ||
+            (tier1 != null && tier1.isNotEmpty)) {
+          final merged = <String>[...?userPrefix, ...?tier1];
+          final sorted = _sortByFrequency(
+            subKey,
+            merged,
+            contextWord: contextWord,
+          );
           for (final word in (t9 ? sorted.take(6) : sorted)) {
             addCandidate(
               PinyinCandidate(
@@ -859,7 +1346,11 @@ class PinyinEngine {
           }
         }
         if (identical(seg, primary) && _commonTier2PhraseKeys.contains(subKey)) {
-          for (final word in _t9RankedTier2Phrases(subKey, limit: 2)) {
+          for (final word in _t9RankedTier2Phrases(
+            subKey,
+            limit: 2,
+            contextWord: contextWord,
+          )) {
             addCandidate(
               PinyinCandidate(
                 text: word,
@@ -888,16 +1379,30 @@ class PinyinEngine {
       for (final entry in leadingEntries) {
         final tier1 = _lookupTier1SingleChars(entry.syllable);
         final tier2 = _tier2Chars[entry.syllable] ?? const <String>[];
-        final boostedTier2 = _userFrequency.isEmpty
+        final boostedTier2 = !_hasActiveMemory
             ? const <String>[]
             : [
                 for (final ch in tier2)
-                  if ((_userFrequency['${entry.syllable}|$ch'] ?? 0) > 0) ch,
+                  if (_candidateMemoryScore(
+                        entry.syllable,
+                        ch,
+                        contextWord: contextWord,
+                      ) >
+                      0)
+                    ch,
               ];
         sortedTier1ByEntry.add(
           boostedTier2.isEmpty
-              ? _sortByFrequency(entry.syllable, tier1)
-              : _sortByFrequency(entry.syllable, [...tier1, ...boostedTier2]),
+              ? _sortByFrequency(
+                  entry.syllable,
+                  tier1,
+                  contextWord: contextWord,
+                )
+              : _sortByFrequency(
+                  entry.syllable,
+                  [...tier1, ...boostedTier2],
+                  contextWord: contextWord,
+                ),
         );
       }
 
@@ -915,6 +1420,56 @@ class PinyinEngine {
             fullSpanIndices.add(i);
           } else {
             otherIndices.add(i);
+          }
+        }
+
+        // Promote user-preferred characters across competing full-span syllables
+        // so selecting e.g. `奉` for `3364` puts `奉` at #1 on the next `3364`.
+        if (_hasActiveMemory) {
+          final boostedFullSpan = <({
+            String text,
+            int end,
+            String syllable,
+            int score,
+            int lastUsed,
+          })>[];
+          for (final i in fullSpanIndices) {
+            final entry = leadingEntries[i];
+            for (final ch in sortedTier1ByEntry[i]) {
+              final score = _candidateMemoryScore(
+                entry.syllable,
+                ch,
+                contextWord: contextWord,
+              );
+              if (score <= 0) break;
+              boostedFullSpan.add((
+                text: ch,
+                end: entry.end,
+                syllable: entry.syllable,
+                score: score,
+                lastUsed: _candidateLastUsed(
+                  entry.syllable,
+                  ch,
+                  contextWord: contextWord,
+                ),
+              ));
+            }
+          }
+          if (boostedFullSpan.isNotEmpty) {
+            boostedFullSpan.sort((a, b) {
+              final byScore = b.score.compareTo(a.score);
+              if (byScore != 0) return byScore;
+              return b.lastUsed.compareTo(a.lastUsed);
+            });
+            for (final item in boostedFullSpan) {
+              addCandidate(
+                PinyinCandidate(
+                  text: item.text,
+                  consumedLength: item.end,
+                  pinyinKey: item.syllable,
+                ),
+              );
+            }
           }
         }
 
@@ -977,7 +1532,7 @@ class PinyinEngine {
       }
     } else {
       // For 26-key single-syllable inputs that also split into a 2-syllable
-      // Tier-1 phrase (e.g. `xian` -> `西安`, `qie` -> `企鹅`, `jie` -> `饥饿`),
+      // Tier-1/user phrase (e.g. `xian` -> `西安`, `qie` -> `企鹅`, `jie` -> `饥饿`),
       // surface those phrases right after the top 3 single characters so users
       // do not have to type an explicit apostrophe.
       final splitPhrases = primarySyllableCount == 1 &&
@@ -985,7 +1540,10 @@ class PinyinEngine {
               !primary.hasUnrecognizedTail &&
               !letters.contains("'") &&
               letters.length >= 3
-          ? _lookupSingleSyllableTwoSplitPhrases(letters)
+          ? _lookupSingleSyllableTwoSplitPhrases(
+              letters,
+              contextWord: contextWord,
+            )
           : const <({String key, String word})>[];
 
       for (var entryIdx = 0; entryIdx < leadingEntries.length; entryIdx++) {
@@ -993,6 +1551,7 @@ class PinyinEngine {
         final chars = _sortByFrequency(
           entry.syllable,
           _lookupSingleChars(entry.syllable),
+          contextWord: contextWord,
         );
         if (entryIdx == 0 && splitPhrases.isNotEmpty) {
           for (final ch in chars.take(3)) {
@@ -1046,7 +1605,11 @@ class PinyinEngine {
         final partial = seg.syllables.first;
         if (!seenPartials.add(partial)) continue;
         for (final syllable in t9CompletionsOf(partial).take(14)) {
-          for (final ch in _lookupTier1SingleChars(syllable).take(3)) {
+          for (final ch in _sortByFrequency(
+            syllable,
+            _lookupTier1SingleChars(syllable),
+            contextWord: contextWord,
+          ).take(3)) {
             addCandidate(
               PinyinCandidate(
                 text: ch,
@@ -1067,7 +1630,11 @@ class PinyinEngine {
         ..sort((a, b) => a.length.compareTo(b.length));
       for (final syl in matchingSyllables) {
         if (results.length >= maxResults) break;
-        final chars = _lookupSingleChars(syl);
+        final chars = _sortByFrequency(
+          syl,
+          _lookupSingleChars(syl),
+          contextWord: contextWord,
+        );
         for (final ch in chars.take(6)) {
           addCandidate(
             PinyinCandidate(
@@ -1084,12 +1651,19 @@ class PinyinEngine {
   }
 
   List<String> _lookupExactPhrases(String key) {
+    final user = memoryEnabled ? _userPhrasesByKey[key] : null;
     final t1 = kTier1PinyinPhrases[key];
     final t2 = _tier2Phrases[key];
-    if (t1 == null && t2 == null) return const [];
-    if (t2 == null) return t1!;
-    if (t1 == null) return t2;
-    return [...t1, ...t2];
+    if (user == null && t1 == null && t2 == null) return const [];
+    if (user == null && t2 == null) return t1!;
+    if (user == null && t1 == null) return t2!;
+    final merged = <String>[...?user, ...?t1, ...?t2];
+    if (user == null) return merged;
+    final seen = <String>{};
+    return [
+      for (final word in merged)
+        if (seen.add(word)) word,
+    ];
   }
 
   List<String> _lookupTier1SingleChars(String syllable) {
@@ -1106,9 +1680,11 @@ class PinyinEngine {
   }
 
   List<({String key, String word})> _lookupSingleSyllableTwoSplitPhrases(
-    String letters,
-  ) {
+    String letters, {
+    String? contextWord,
+  }) {
     final matches = <({String key, String word})>[];
+    final seen = <String>{};
     for (var split = 1; split < letters.length; split++) {
       final left = letters.substring(0, split);
       final right = letters.substring(split);
@@ -1117,27 +1693,38 @@ class PinyinEngine {
         continue;
       }
       final key = "$left'$right";
-      final words = kTier1PinyinPhrases[key];
-      if (words == null || words.isEmpty) continue;
-      for (final word in _sortByFrequency(key, words)) {
-        matches.add((key: key, word: word));
+      final user = memoryEnabled ? _userPhrasesByKey[key] : null;
+      final tier1 = kTier1PinyinPhrases[key];
+      if ((user == null || user.isEmpty) && (tier1 == null || tier1.isEmpty)) {
+        continue;
+      }
+      final words = <String>[...?user, ...?tier1];
+      for (final word in _sortByFrequency(
+        key,
+        words,
+        contextWord: contextWord,
+      )) {
+        if (seen.add(word)) {
+          matches.add((key: key, word: word));
+        }
       }
     }
     return matches;
   }
 
-  /// Counts how many syllables of [syllables] are covered by greedy Tier-1
-  /// phrases (length 2-4), used to filter out gibberish competing T9 sentence
-  /// compositions when a clean Tier-1 composition exists.
+  /// Counts how many syllables of [syllables] are covered by greedy user or
+  /// Tier-1 phrases, used to filter out gibberish competing T9 sentence
+  /// compositions when a clean composition exists.
   int _tier1CoverageCount(List<String> syllables) {
     var covered = 0;
     var idx = 0;
     while (idx < syllables.length) {
       var matchedLen = 0;
-      final maxLen = (syllables.length - idx).clamp(1, 4);
+      final maxLen = (syllables.length - idx).clamp(1, 6);
       for (var len = maxLen; len >= 2; len--) {
         final subKey = syllables.sublist(idx, idx + len).join("'");
-        if (kTier1PinyinPhrases.containsKey(subKey)) {
+        if (_hasUserPhraseForKey(subKey) ||
+            (len <= 4 && kTier1PinyinPhrases.containsKey(subKey))) {
           matchedLen = len;
           break;
         }
@@ -1152,21 +1739,47 @@ class PinyinEngine {
     return covered;
   }
 
-  String? _composeSentence(List<String> syllables) {
+  String? _composeSentence(
+    List<String> syllables, {
+    String? contextWord,
+  }) {
     final buffer = StringBuffer();
     var idx = 0;
+    var prevToken = contextWord;
     while (idx < syllables.length) {
       String? matchedText;
       var matchedLen = 0;
+      if (memoryEnabled && _userPhrasesByKey.isNotEmpty) {
+        final userMaxLen = (syllables.length - idx).clamp(1, 6);
+        for (var len = userMaxLen; len >= 2; len--) {
+          final subKey = syllables.sublist(idx, idx + len).join("'");
+          final userWords = _userPhrasesByKey[subKey];
+          if (userWords != null && userWords.isNotEmpty) {
+            matchedText = _sortByFrequency(
+              subKey,
+              userWords,
+              contextWord: prevToken,
+            ).first;
+            matchedLen = len;
+            break;
+          }
+        }
+      }
       final maxLen = (syllables.length - idx).clamp(1, 4);
       // Prefer curated Tier-1 phrases over Tier-2 fallbacks during sentence composition.
-      for (var len = maxLen; len >= 2; len--) {
-        final subKey = syllables.sublist(idx, idx + len).join("'");
-        final tier1 = kTier1PinyinPhrases[subKey];
-        if (tier1 != null && tier1.isNotEmpty) {
-          matchedText = _sortByFrequency(subKey, tier1).first;
-          matchedLen = len;
-          break;
+      if (matchedText == null) {
+        for (var len = maxLen; len >= 2; len--) {
+          final subKey = syllables.sublist(idx, idx + len).join("'");
+          final tier1 = kTier1PinyinPhrases[subKey];
+          if (tier1 != null && tier1.isNotEmpty) {
+            matchedText = _sortByFrequency(
+              subKey,
+              tier1,
+              contextWord: prevToken,
+            ).first;
+            matchedLen = len;
+            break;
+          }
         }
       }
       if (matchedText == null) {
@@ -1175,7 +1788,11 @@ class PinyinEngine {
           if (!_commonTier2PhraseKeys.contains(subKey)) continue;
           final tier2 = _tier2Phrases[subKey];
           if (tier2 != null && tier2.isNotEmpty) {
-            matchedText = _sortByFrequency(subKey, tier2).first;
+            matchedText = _sortByFrequency(
+              subKey,
+              tier2,
+              contextWord: prevToken,
+            ).first;
             matchedLen = len;
             break;
           }
@@ -1183,55 +1800,95 @@ class PinyinEngine {
       }
       if (matchedText != null) {
         buffer.write(matchedText);
+        prevToken = matchedText;
         idx += matchedLen;
       } else {
         final syl = syllables[idx];
         final chars = _lookupSingleChars(syl);
         if (chars.isEmpty) return null;
-        buffer.write(_sortByFrequency(syl, chars).first);
+        final chosen = _sortByFrequency(
+          syl,
+          chars,
+          contextWord: prevToken,
+        ).first;
+        buffer.write(chosen);
+        prevToken = chosen;
         idx += 1;
       }
     }
     return buffer.toString();
   }
 
-  List<({String key, String word})> _lookupPrefixPhrases(List<String> syllables) {
+  List<({String key, String word})> _lookupPrefixPhrases(
+    List<String> syllables, {
+    String? contextWord,
+  }) {
     final firstPrefix = syllables.first.substring(0, 1);
-    final entries = _prefixPhraseIndex[firstPrefix];
-    if (entries == null || entries.isEmpty) return const [];
+    final userEntries =
+        memoryEnabled ? _userPrefixPhraseIndex[firstPrefix] : null;
+    final builtInEntries = _prefixPhraseIndex[firstPrefix];
+    if ((userEntries == null || userEntries.isEmpty) &&
+        (builtInEntries == null || builtInEntries.isEmpty)) {
+      return const [];
+    }
 
     final matches = <({String key, String word})>[];
-    for (final entry in entries) {
-      if (entry.syllables.length != syllables.length) continue;
-      var matched = true;
-      for (var i = 0; i < syllables.length - 1; i++) {
-        if (entry.syllables[i] != syllables[i]) {
-          matched = false;
-          break;
+    final seenWords = <String>{};
+
+    void collect(List<_PhraseEntry>? entries) {
+      if (entries == null) return;
+      for (final entry in entries) {
+        if (entry.syllables.length != syllables.length) continue;
+        var matched = true;
+        for (var i = 0; i < syllables.length - 1; i++) {
+          if (entry.syllables[i] != syllables[i]) {
+            matched = false;
+            break;
+          }
+        }
+        if (!matched) continue;
+        if (!entry.syllables.last.startsWith(syllables.last)) continue;
+
+        for (final word in _sortByFrequency(
+          entry.key,
+          entry.words,
+          contextWord: contextWord,
+        )) {
+          if (seenWords.add(word)) {
+            matches.add((key: entry.key, word: word));
+          }
         }
       }
-      if (!matched) continue;
-      if (!entry.syllables.last.startsWith(syllables.last)) continue;
-
-      for (final word in _sortByFrequency(entry.key, entry.words)) {
-        matches.add((key: entry.key, word: word));
-      }
     }
+
+    collect(userEntries);
+    collect(builtInEntries);
     return matches;
   }
 
-  List<String> _sortByFrequency(String key, List<String> items) {
-    if (_userFrequency.isEmpty || items.length <= 1) return items;
+  List<String> _sortByFrequency(
+    String key,
+    List<String> items, {
+    String? contextWord,
+  }) {
+    if (!_hasActiveMemory || items.length <= 1) return items;
     final hasAnyBoost = items.any(
-      (item) => (_userFrequency['$key|$item'] ?? 0) > 0,
+      (item) => _candidateMemoryScore(key, item, contextWord: contextWord) > 0,
     );
     if (!hasAnyBoost) return items;
 
     final indexed = items.asMap().entries.toList();
     indexed.sort((a, b) {
-      final freqA = _userFrequency['$key|${a.value}'] ?? 0;
-      final freqB = _userFrequency['$key|${b.value}'] ?? 0;
-      if (freqA != freqB) return freqB.compareTo(freqA);
+      final scoreA =
+          _candidateMemoryScore(key, a.value, contextWord: contextWord);
+      final scoreB =
+          _candidateMemoryScore(key, b.value, contextWord: contextWord);
+      if (scoreA != scoreB) return scoreB.compareTo(scoreA);
+      if (scoreA > 0) {
+        final tsA = _candidateLastUsed(key, a.value, contextWord: contextWord);
+        final tsB = _candidateLastUsed(key, b.value, contextWord: contextWord);
+        if (tsA != tsB) return tsB.compareTo(tsA);
+      }
       return a.key.compareTo(b.key);
     });
     return [for (final e in indexed) e.value];

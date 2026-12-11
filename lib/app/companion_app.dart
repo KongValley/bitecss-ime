@@ -18,6 +18,9 @@ abstract class CompanionAppBridge {
   /// Registers a callback for settings changed elsewhere, for example the
   /// 26 / 9-key switch on the keyboard. Pass `null` to unregister.
   void setSettingsChangedHandler(ValueChanged<ImeSettings>? handler);
+  void setTypingMemoryUpdatedHandler(
+    ValueChanged<TypingMemorySnapshot>? handler,
+  );
   Future<void> previewFeedback(ImeFeedbackType type);
   Future<ClipboardSnapshot> getClipboardData();
   Future<ClipboardSnapshot> addPhrase(String text);
@@ -25,6 +28,12 @@ abstract class CompanionAppBridge {
   Future<ClipboardSnapshot> togglePinPhrase(String id);
   Future<ClipboardSnapshot> deleteClipboardItem(String id);
   Future<ClipboardSnapshot> clearClipboardHistory();
+  Future<TypingMemorySnapshot> getTypingMemory();
+  Future<TypingMemorySnapshot> deleteTypingMemoryEntry({
+    required String pinyinKey,
+    required String text,
+  });
+  Future<TypingMemorySnapshot> clearTypingMemory();
 }
 
 class MethodChannelCompanionAppBridge implements CompanionAppBridge {
@@ -66,17 +75,36 @@ class MethodChannelCompanionAppBridge implements CompanionAppBridge {
   }
 
   ValueChanged<ImeSettings>? _settingsChangedHandler;
+  ValueChanged<TypingMemorySnapshot>? _typingMemoryUpdatedHandler;
+
+  void _syncMethodCallHandler() {
+    final active =
+        _settingsChangedHandler != null || _typingMemoryUpdatedHandler != null;
+    _channel.setMethodCallHandler(active ? _handleMethodCall : null);
+  }
 
   @override
   void setSettingsChangedHandler(ValueChanged<ImeSettings>? handler) {
     _settingsChangedHandler = handler;
-    _channel.setMethodCallHandler(handler == null ? null : _handleMethodCall);
+    _syncMethodCallHandler();
+  }
+
+  @override
+  void setTypingMemoryUpdatedHandler(
+    ValueChanged<TypingMemorySnapshot>? handler,
+  ) {
+    _typingMemoryUpdatedHandler = handler;
+    _syncMethodCallHandler();
   }
 
   Future<void> _handleMethodCall(MethodCall call) async {
-    if (call.method != 'onSettingsChanged') return;
     final map = call.arguments as Map<Object?, Object?>?;
-    _settingsChangedHandler?.call(ImeSettings.fromMap(map));
+    switch (call.method) {
+      case 'onSettingsChanged':
+        _settingsChangedHandler?.call(ImeSettings.fromMap(map));
+      case 'onTypingMemoryUpdated':
+        _typingMemoryUpdatedHandler?.call(TypingMemorySnapshot.fromMap(map));
+    }
   }
 
   @override
@@ -132,6 +160,35 @@ class MethodChannelCompanionAppBridge implements CompanionAppBridge {
     final map = await _channel
         .invokeMapMethod<Object?, Object?>('clearClipboardHistory');
     return ClipboardSnapshot.fromMap(map);
+  }
+
+  @override
+  Future<TypingMemorySnapshot> getTypingMemory() async {
+    final map =
+        await _channel.invokeMapMethod<Object?, Object?>('getTypingMemory');
+    return TypingMemorySnapshot.fromMap(map);
+  }
+
+  @override
+  Future<TypingMemorySnapshot> deleteTypingMemoryEntry({
+    required String pinyinKey,
+    required String text,
+  }) async {
+    final map = await _channel.invokeMapMethod<Object?, Object?>(
+      'deleteTypingMemoryEntry',
+      {
+        'pinyinKey': pinyinKey,
+        'text': text,
+      },
+    );
+    return TypingMemorySnapshot.fromMap(map);
+  }
+
+  @override
+  Future<TypingMemorySnapshot> clearTypingMemory() async {
+    final map =
+        await _channel.invokeMapMethod<Object?, Object?>('clearTypingMemory');
+    return TypingMemorySnapshot.fromMap(map);
   }
 }
 
@@ -300,8 +357,10 @@ class _CompanionHomePageState extends State<CompanionHomePage>
   ImeStatus _status = const ImeStatus();
   ImeSettings _settings = const ImeSettings();
   ClipboardSnapshot _clipboard = const ClipboardSnapshot();
+  TypingMemorySnapshot _typingMemory = const TypingMemorySnapshot();
   bool _loading = true;
   bool _showHistory = false;
+  bool _showUserPhrasesOnly = false;
 
   final TextEditingController _generalController = TextEditingController();
   final TextEditingController _multilineController = TextEditingController();
@@ -315,12 +374,14 @@ class _CompanionHomePageState extends State<CompanionHomePage>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     widget.bridge.setSettingsChangedHandler(_onSettingsChanged);
+    widget.bridge.setTypingMemoryUpdatedHandler(_onTypingMemoryUpdated);
     unawaited(_refreshAll());
   }
 
   @override
   void dispose() {
     widget.bridge.setSettingsChangedHandler(null);
+    widget.bridge.setTypingMemoryUpdatedHandler(null);
     WidgetsBinding.instance.removeObserver(this);
     _generalController.dispose();
     _multilineController.dispose();
@@ -337,6 +398,7 @@ class _CompanionHomePageState extends State<CompanionHomePage>
       unawaited(_refreshStatus());
       unawaited(_refreshSettings());
       unawaited(_refreshClipboard());
+      unawaited(_refreshTypingMemory());
     }
   }
 
@@ -351,12 +413,14 @@ class _CompanionHomePageState extends State<CompanionHomePage>
         widget.bridge.getImeStatus(),
         widget.bridge.getSettings(),
         widget.bridge.getClipboardData(),
+        widget.bridge.getTypingMemory(),
       ]);
       if (!mounted) return;
       setState(() {
         _status = results[0] as ImeStatus;
         _settings = results[1] as ImeSettings;
         _clipboard = results[2] as ClipboardSnapshot;
+        _typingMemory = results[3] as TypingMemorySnapshot;
         _loading = false;
       });
     } catch (_) {
@@ -401,6 +465,45 @@ class _CompanionHomePageState extends State<CompanionHomePage>
     } catch (_) {
       // Ignore outside Android.
     }
+  }
+
+  Future<void> _refreshTypingMemory() async {
+    try {
+      final data = await widget.bridge.getTypingMemory();
+      if (!mounted) return;
+      setState(() {
+        _typingMemory = data;
+      });
+    } catch (_) {
+      // Ignore outside Android.
+    }
+  }
+
+  Future<void> _mutateTypingMemory(
+    Future<TypingMemorySnapshot> Function() action, {
+    String? snackMessage,
+  }) async {
+    try {
+      final next = await action();
+      if (!mounted) return;
+      setState(() {
+        _typingMemory = next;
+      });
+      if (snackMessage != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(snackMessage)),
+        );
+      }
+    } catch (_) {
+      // Ignore outside Android.
+    }
+  }
+
+  void _onTypingMemoryUpdated(TypingMemorySnapshot next) {
+    if (!mounted) return;
+    setState(() {
+      _typingMemory = next;
+    });
   }
 
   Future<void> _mutateClipboard(
@@ -490,6 +593,10 @@ class _CompanionHomePageState extends State<CompanionHomePage>
               _buildLayoutSection(palette),
               const SizedBox(height: 22),
               _buildAppearanceSection(palette),
+              const SizedBox(height: 22),
+              _buildPrivacyGuardSection(palette),
+              const SizedBox(height: 22),
+              _buildTypingMemorySection(palette),
               const SizedBox(height: 22),
               _buildFeedbackSection(palette),
               const SizedBox(height: 22),
@@ -743,6 +850,191 @@ class _CompanionHomePageState extends State<CompanionHomePage>
               _settings.copyWith(defaultLanguage: lang),
             ),
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPrivacyGuardSection(ImePalette palette) {
+    return _Section(
+      key: const ValueKey('section_privacy_guard'),
+      title: '隐私与防窃取防护',
+      caption: '应用无网络权限、禁用云备份，本地词频与剪贴板使用 Android Keystore AES-256 加密存储；密码框与无痕框自动停用学习与预览。',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              _SecurityPill(
+                icon: Icons.wifi_off_rounded,
+                label: '零网络权限',
+                palette: palette,
+              ),
+              _SecurityPill(
+                icon: Icons.enhanced_encryption_outlined,
+                label: 'AES-256 加密',
+                palette: palette,
+              ),
+              _SecurityPill(
+                icon: Icons.cloud_off_rounded,
+                label: '禁用云备份',
+                palette: palette,
+              ),
+              _SecurityPill(
+                icon: Icons.shield_outlined,
+                label: '防触摸劫持',
+                palette: palette,
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          const _Hairline(),
+          _SwitchRow(
+            name: 'hide_composing',
+            title: '防应用窃取未上屏草稿',
+            subtitle: '未确认拼音仅留在键盘候选栏，不向目标应用发送预编辑内容',
+            value: _settings.hideComposingText,
+            onChanged: (value) => _updateSettings(
+              _settings.copyWith(hideComposingText: value),
+            ),
+          ),
+          const _Hairline(),
+          _SwitchRow(
+            name: 'secure_window',
+            title: '防截屏录屏与悬浮窗覆盖',
+            subtitle: '启用 FLAG_SECURE 并隐藏其他应用悬浮窗，防止窃屏与覆盖监听',
+            value: _settings.secureWindowEnabled,
+            onChanged: (value) => _updateSettings(
+              _settings.copyWith(secureWindowEnabled: value),
+            ),
+          ),
+          const _Hairline(),
+          _SwitchRow(
+            name: 'block_accessibility',
+            title: '阻止无障碍服务读取键盘',
+            subtitle: '屏蔽第三方无障碍监听按键与候选词（使用读屏时可关闭）',
+            value: _settings.blockAccessibilityScrape,
+            onChanged: (value) => _updateSettings(
+              _settings.copyWith(blockAccessibilityScrape: value),
+            ),
+          ),
+          const _Hairline(),
+          _SwitchRow(
+            name: 'incognito',
+            title: '全局无痕输入模式',
+            subtitle: '暂停词频学习、剪贴板自动记录与按键放大预览气泡',
+            value: _settings.incognitoMode,
+            onChanged: (value) => _updateSettings(
+              _settings.copyWith(incognitoMode: value),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTypingMemorySection(ImePalette palette) {
+    final allEntries = _typingMemory.entries;
+    final visibleEntries = (_showUserPhrasesOnly
+            ? allEntries.where((entry) => entry.isUserPhrase)
+            : allEntries)
+        .take(12)
+        .toList();
+
+    return _Section(
+      key: const ValueKey('section_typing_memory'),
+      title: '打字偏好记忆',
+      caption: '偏好数据仅保存在本机，密码输入框不会记录。关闭后暂停学习并恢复默认排序。',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _SwitchRow(
+            name: 'typing_memory',
+            title: '智能记忆打字偏好',
+            subtitle: '自动记住高频候选词、连续自造词、上下文联想与常用表情',
+            value: _settings.typingMemoryEnabled,
+            onChanged: (value) => _updateSettings(
+              _settings.copyWith(typingMemoryEnabled: value),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: _MemoryStatTile(
+                  label: '记忆词条',
+                  value: '${allEntries.length}',
+                  palette: palette,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _MemoryStatTile(
+                  label: '自造词',
+                  value: '${_typingMemory.userPhraseCount}',
+                  palette: palette,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _MemoryStatTile(
+                  label: '联想词对',
+                  value: '${_typingMemory.bigrams.length}',
+                  palette: palette,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          _ImeSegmented<bool>(
+            name: 'memory',
+            values: const [false, true],
+            selected: _showUserPhrasesOnly,
+            labelOf: (phrasesOnly) => phrasesOnly
+                ? '自造词 ${_typingMemory.userPhraseCount}'
+                : '高频词 ${allEntries.length}',
+            keyOf: (phrasesOnly) => phrasesOnly ? 'phrases' : 'all',
+            onChanged: (phrasesOnly) {
+              setState(() {
+                _showUserPhrasesOnly = phrasesOnly;
+              });
+            },
+          ),
+          const SizedBox(height: 10),
+          if (visibleEntries.isEmpty)
+            _EmptyHint(
+              _showUserPhrasesOnly
+                  ? '还没有自造词，连续选字组成新词后会自动记住'
+                  : '还没有打字偏好记录，正常输入选词后会自动学习',
+            )
+          else
+            for (final entry in visibleEntries)
+              _MemoryEntryRow(
+                key: ValueKey('memory_entry_${entry.id}'),
+                entry: entry,
+                palette: palette,
+                onDelete: () => _mutateTypingMemory(
+                  () => widget.bridge.deleteTypingMemoryEntry(
+                    pinyinKey: entry.pinyinKey,
+                    text: entry.text,
+                  ),
+                ),
+              ),
+          if (!_typingMemory.isEmpty)
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                key: const ValueKey('memory_clear_all'),
+                onPressed: () => _mutateTypingMemory(
+                  widget.bridge.clearTypingMemory,
+                  snackMessage: '已清空打字偏好记忆',
+                ),
+                icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                label: const Text('清空记忆数据'),
+              ),
+            ),
         ],
       ),
     );
@@ -1854,6 +2146,189 @@ class _ItemRow extends StatelessWidget {
             ),
           ),
           ...actions,
+        ],
+      ),
+    );
+  }
+}
+
+class _SecurityPill extends StatelessWidget {
+  const _SecurityPill({
+    required this.icon,
+    required this.label,
+    required this.palette,
+  });
+
+  final IconData icon;
+  final String label;
+  final ImePalette palette;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+      decoration: BoxDecoration(
+        color: palette.success.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 13.5, color: palette.success),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+              color: palette.success,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MemoryStatTile extends StatelessWidget {
+  const _MemoryStatTile({
+    required this.label,
+    required this.value,
+    required this.palette,
+  });
+
+  final String label;
+  final String value;
+  final ImePalette palette;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+      decoration: BoxDecoration(
+        color: palette.surfaceMuted.withValues(alpha: 0.6),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        children: [
+          Text(
+            value,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 17,
+              fontWeight: FontWeight.w700,
+              color: palette.text,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 11.5,
+              color: palette.textSecondary,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MemoryEntryRow extends StatelessWidget {
+  const _MemoryEntryRow({
+    super.key,
+    required this.entry,
+    required this.palette,
+    required this.onDelete,
+  });
+
+  final TypingMemoryEntry entry;
+  final ImePalette palette;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.fromLTRB(12, 7, 5, 7),
+      decoration: BoxDecoration(
+        color: palette.surfaceMuted.withValues(alpha: 0.6),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            entry.isUserPhrase
+                ? Icons.auto_awesome_rounded
+                : Icons.history_rounded,
+            size: 18,
+            color: entry.isUserPhrase ? palette.accent : palette.textSecondary,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        entry.text,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w600,
+                          color: palette.text,
+                        ),
+                      ),
+                    ),
+                    if (entry.isUserPhrase) ...[
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 1.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: palette.accentSoft,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          '自造词',
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                            color: palette.onAccentSoft,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 1),
+                Text(
+                  '${entry.pinyinKey} · ${entry.count} 次',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: palette.textSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          _MiniIconButton(
+            key: ValueKey('memory_delete_${entry.id}'),
+            icon: Icons.delete_outline_rounded,
+            tooltip: '删除',
+            color: palette.danger,
+            onTap: onDelete,
+          ),
         ],
       ),
     );

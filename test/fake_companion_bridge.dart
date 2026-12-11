@@ -9,7 +9,42 @@ class FakeCompanionBridge implements CompanionAppBridge {
     this.status = const ImeStatus(isEnabled: true, isSelected: true),
     this.settings = const ImeSettings(),
     this.clipboard = sampleClipboard,
+    this.typingMemory = sampleTypingMemory,
   });
+
+  static const sampleTypingMemory = TypingMemorySnapshot(
+    entries: [
+      TypingMemoryEntry(
+        pinyinKey: "wang'xiao'ming",
+        text: '王小明',
+        count: 5,
+        lastUsed: 3000,
+        isUserPhrase: true,
+      ),
+      TypingMemoryEntry(
+        pinyinKey: "feng'hua",
+        text: '奉化',
+        count: 4,
+        lastUsed: 2000,
+      ),
+      TypingMemoryEntry(
+        pinyinKey: "ku'luo",
+        text: '库洛',
+        count: 3,
+        lastUsed: 1500,
+        isUserPhrase: true,
+      ),
+    ],
+    bigrams: [
+      TypingBigramEntry(
+        prevText: '去',
+        nextText: '奉化',
+        count: 2,
+        lastUsed: 2000,
+      ),
+    ],
+    recentEmojis: ['🔥', '🎉'],
+  );
 
   static const sampleClipboard = ClipboardSnapshot(
     clipboardItems: [
@@ -32,6 +67,7 @@ class FakeCompanionBridge implements CompanionAppBridge {
   ImeStatus status;
   ImeSettings settings;
   ClipboardSnapshot clipboard;
+  TypingMemorySnapshot typingMemory;
 
   final List<ImeSettings> savedSettings = [];
   final List<ImeFeedbackType> feedback = [];
@@ -39,7 +75,9 @@ class FakeCompanionBridge implements CompanionAppBridge {
   final List<String> deletedPhrases = [];
   final List<String> pinnedPhrases = [];
   final List<String> deletedClips = [];
+  final List<String> deletedMemoryIds = [];
   int clearedHistory = 0;
+  int clearedTypingMemory = 0;
   int openedImeSettings = 0;
   int pickerShown = 0;
 
@@ -67,16 +105,30 @@ class FakeCompanionBridge implements CompanionAppBridge {
   }
 
   ValueChanged<ImeSettings>? _settingsChangedHandler;
+  ValueChanged<TypingMemorySnapshot>? _typingMemoryUpdatedHandler;
 
   @override
   void setSettingsChangedHandler(ValueChanged<ImeSettings>? handler) {
     _settingsChangedHandler = handler;
   }
 
+  @override
+  void setTypingMemoryUpdatedHandler(
+    ValueChanged<TypingMemorySnapshot>? handler,
+  ) {
+    _typingMemoryUpdatedHandler = handler;
+  }
+
   /// Simulates a settings change made on the keyboard.
   void emitSettings(ImeSettings next) {
     settings = next;
     _settingsChangedHandler?.call(next);
+  }
+
+  /// Simulates a typing memory update produced while typing on the keyboard.
+  void emitTypingMemory(TypingMemorySnapshot next) {
+    typingMemory = next;
+    _typingMemoryUpdatedHandler?.call(next);
   }
 
   @override
@@ -142,5 +194,30 @@ class FakeCompanionBridge implements CompanionAppBridge {
     clearedHistory++;
     clipboard = ClipboardSnapshot(phrases: clipboard.phrases);
     return clipboard;
+  }
+
+  @override
+  Future<TypingMemorySnapshot> getTypingMemory() async => typingMemory;
+
+  @override
+  Future<TypingMemorySnapshot> deleteTypingMemoryEntry({
+    required String pinyinKey,
+    required String text,
+  }) async {
+    final id = '$pinyinKey|$text';
+    deletedMemoryIds.add(id);
+    typingMemory = TypingMemorySnapshot(
+      entries: typingMemory.entries.where((e) => e.id != id).toList(),
+      bigrams: typingMemory.bigrams,
+      recentEmojis: typingMemory.recentEmojis,
+    );
+    return typingMemory;
+  }
+
+  @override
+  Future<TypingMemorySnapshot> clearTypingMemory() async {
+    clearedTypingMemory++;
+    typingMemory = const TypingMemorySnapshot();
+    return typingMemory;
   }
 }

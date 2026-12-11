@@ -288,19 +288,26 @@ class _LanguagePill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final radius = BorderRadius.circular(theme.chipBorderRadius);
+    final isPrivate = controller.isPrivateSession;
     return Semantics(
       button: true,
-      label: controller.isChineseMode ? '切换到英文' : '切换到中文',
+      label:
+          '${controller.isChineseMode ? '切换到英文' : '切换到中文'}${isPrivate ? '（无痕防护中）' : ''}',
       child: Container(
         decoration: BoxDecoration(
           color: theme.functionKeyBg,
           borderRadius: radius,
           border: theme.isPixel
               ? Border.all(
-                  color: theme.functionKeyBorder,
+                  color: isPrivate ? theme.accentKeyBg : theme.functionKeyBorder,
                   width: 1.5,
                 )
-              : null,
+              : (isPrivate
+                  ? Border.all(
+                      color: theme.accentKeyBg.withValues(alpha: 0.65),
+                      width: 1.1,
+                    )
+                  : null),
         ),
         child: Material(
           color: Colors.transparent,
@@ -311,17 +318,35 @@ class _LanguagePill extends StatelessWidget {
             child: SizedBox(
               width: 38,
               height: 32,
-              child: Center(
-                child: Text(
-                  controller.isChineseMode ? '中' : 'En',
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontFamily: theme.keyFontFamily,
-                    fontWeight:
-                        theme.isPixel ? FontWeight.w700 : FontWeight.w600,
-                    color: theme.keyFg,
+              child: Stack(
+                children: [
+                  Center(
+                    child: Text(
+                      controller.isChineseMode ? '中' : 'En',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontFamily: theme.keyFontFamily,
+                        fontWeight:
+                            theme.isPixel ? FontWeight.w700 : FontWeight.w600,
+                        color: theme.keyFg,
+                      ),
+                    ),
                   ),
-                ),
+                  if (isPrivate)
+                    Positioned(
+                      right: 4,
+                      top: 4,
+                      child: Container(
+                        key: const ValueKey('private_session_dot'),
+                        width: 6,
+                        height: 6,
+                        decoration: BoxDecoration(
+                          color: theme.accentKeyBg,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ),
           ),

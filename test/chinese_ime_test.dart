@@ -22,6 +22,7 @@ class _TestImeBridge implements ImeBridge {
     SettingsChangedCallback? onSettingsChanged,
     ConfigChangedCallback? onConfigChanged,
     ClipboardUpdatedCallback? onClipboardUpdated,
+    TypingMemoryUpdatedCallback? onTypingMemoryUpdated,
   }) {}
 
   @override
@@ -105,6 +106,33 @@ class _TestImeBridge implements ImeBridge {
   @override
   Future<ClipboardSnapshot> togglePinPhrase(String id) async =>
       const ClipboardSnapshot();
+
+  @override
+  Future<TypingMemorySnapshot> getTypingMemory() async =>
+      const TypingMemorySnapshot();
+
+  @override
+  Future<void> recordTypingSelection({
+    required String pinyinKey,
+    required String text,
+    bool isUserPhrase = false,
+    String? previousText,
+    int? timestampMs,
+  }) async {}
+
+  @override
+  Future<void> recordRecentEmoji(String emoji) async {}
+
+  @override
+  Future<TypingMemorySnapshot> deleteTypingMemoryEntry({
+    required String pinyinKey,
+    required String text,
+  }) async =>
+      const TypingMemorySnapshot();
+
+  @override
+  Future<TypingMemorySnapshot> clearTypingMemory() async =>
+      const TypingMemorySnapshot();
 
   @override
   Future<void> openSettings() async {}

@@ -123,6 +123,11 @@ class ImeSettings {
     this.layoutMode = ImeLayoutMode.qwerty,
     this.clipboardEnabled = true,
     this.bottomClipboardBarEnabled = false,
+    this.typingMemoryEnabled = true,
+    this.hideComposingText = true,
+    this.secureWindowEnabled = true,
+    this.blockAccessibilityScrape = true,
+    this.incognitoMode = false,
   });
 
   final ImeHeightMode heightMode;
@@ -137,6 +142,11 @@ class ImeSettings {
   final ImeLayoutMode layoutMode;
   final bool clipboardEnabled;
   final bool bottomClipboardBarEnabled;
+  final bool typingMemoryEnabled;
+  final bool hideComposingText;
+  final bool secureWindowEnabled;
+  final bool blockAccessibilityScrape;
+  final bool incognitoMode;
 
   factory ImeSettings.fromMap(Map<Object?, Object?>? map) {
     if (map == null) return const ImeSettings();
@@ -154,6 +164,12 @@ class ImeSettings {
       clipboardEnabled: (map['clipboardEnabled'] as bool?) ?? true,
       bottomClipboardBarEnabled:
           (map['bottomClipboardBarEnabled'] as bool?) ?? false,
+      typingMemoryEnabled: (map['typingMemoryEnabled'] as bool?) ?? true,
+      hideComposingText: (map['hideComposingText'] as bool?) ?? true,
+      secureWindowEnabled: (map['secureWindowEnabled'] as bool?) ?? true,
+      blockAccessibilityScrape:
+          (map['blockAccessibilityScrape'] as bool?) ?? true,
+      incognitoMode: (map['incognitoMode'] as bool?) ?? false,
     );
   }
 
@@ -170,6 +186,11 @@ class ImeSettings {
         'layoutMode': layoutMode.id,
         'clipboardEnabled': clipboardEnabled,
         'bottomClipboardBarEnabled': bottomClipboardBarEnabled,
+        'typingMemoryEnabled': typingMemoryEnabled,
+        'hideComposingText': hideComposingText,
+        'secureWindowEnabled': secureWindowEnabled,
+        'blockAccessibilityScrape': blockAccessibilityScrape,
+        'incognitoMode': incognitoMode,
       };
 
   static double bottomClipboardBarHeightDp({required bool isLandscape}) =>
@@ -208,6 +229,11 @@ class ImeSettings {
     ImeLayoutMode? layoutMode,
     bool? clipboardEnabled,
     bool? bottomClipboardBarEnabled,
+    bool? typingMemoryEnabled,
+    bool? hideComposingText,
+    bool? secureWindowEnabled,
+    bool? blockAccessibilityScrape,
+    bool? incognitoMode,
   }) {
     return ImeSettings(
       heightMode: heightMode ?? this.heightMode,
@@ -223,6 +249,12 @@ class ImeSettings {
       clipboardEnabled: clipboardEnabled ?? this.clipboardEnabled,
       bottomClipboardBarEnabled:
           bottomClipboardBarEnabled ?? this.bottomClipboardBarEnabled,
+      typingMemoryEnabled: typingMemoryEnabled ?? this.typingMemoryEnabled,
+      hideComposingText: hideComposingText ?? this.hideComposingText,
+      secureWindowEnabled: secureWindowEnabled ?? this.secureWindowEnabled,
+      blockAccessibilityScrape:
+          blockAccessibilityScrape ?? this.blockAccessibilityScrape,
+      incognitoMode: incognitoMode ?? this.incognitoMode,
     );
   }
 
@@ -241,7 +273,12 @@ class ImeSettings {
             other.defaultLanguage == defaultLanguage &&
             other.layoutMode == layoutMode &&
             other.clipboardEnabled == clipboardEnabled &&
-            other.bottomClipboardBarEnabled == bottomClipboardBarEnabled;
+            other.bottomClipboardBarEnabled == bottomClipboardBarEnabled &&
+            other.typingMemoryEnabled == typingMemoryEnabled &&
+            other.hideComposingText == hideComposingText &&
+            other.secureWindowEnabled == secureWindowEnabled &&
+            other.blockAccessibilityScrape == blockAccessibilityScrape &&
+            other.incognitoMode == incognitoMode;
   }
 
   @override
@@ -258,5 +295,10 @@ class ImeSettings {
         layoutMode,
         clipboardEnabled,
         bottomClipboardBarEnabled,
+        typingMemoryEnabled,
+        hideComposingText,
+        secureWindowEnabled,
+        blockAccessibilityScrape,
+        incognitoMode,
       );
 }

@@ -26,6 +26,16 @@ class _FakeImeBridge implements ImeBridge {
   SettingsChangedCallback? onSettingsChanged;
   ConfigChangedCallback? onConfigChanged;
   ClipboardUpdatedCallback? onClipboardUpdated;
+  TypingMemoryUpdatedCallback? onTypingMemoryUpdated;
+
+  TypingMemorySnapshot storedTypingMemory = const TypingMemorySnapshot();
+  final List<({
+    String pinyinKey,
+    String text,
+    bool isUserPhrase,
+    String? previousText,
+  })> recordedSelections = [];
+  final List<String> recordedEmojis = [];
 
   List<ClipboardItem> storedClips = [
     const ClipboardItem(id: 'c1', text: 'https://city-frame.app.work/demo'),
@@ -45,6 +55,7 @@ class _FakeImeBridge implements ImeBridge {
     SettingsChangedCallback? onSettingsChanged,
     ConfigChangedCallback? onConfigChanged,
     ClipboardUpdatedCallback? onClipboardUpdated,
+    TypingMemoryUpdatedCallback? onTypingMemoryUpdated,
   }) {
     this.onStartInput = onStartInput;
     this.onStartInputView = onStartInputView;
@@ -53,6 +64,7 @@ class _FakeImeBridge implements ImeBridge {
     this.onSettingsChanged = onSettingsChanged;
     this.onConfigChanged = onConfigChanged;
     this.onClipboardUpdated = onClipboardUpdated;
+    this.onTypingMemoryUpdated = onTypingMemoryUpdated;
   }
 
   @override
@@ -202,6 +214,50 @@ class _FakeImeBridge implements ImeBridge {
   }
 
   @override
+  Future<TypingMemorySnapshot> getTypingMemory() async => storedTypingMemory;
+
+  @override
+  Future<void> recordTypingSelection({
+    required String pinyinKey,
+    required String text,
+    bool isUserPhrase = false,
+    String? previousText,
+    int? timestampMs,
+  }) async {
+    recordedSelections.add((
+      pinyinKey: pinyinKey,
+      text: text,
+      isUserPhrase: isUserPhrase,
+      previousText: previousText,
+    ));
+  }
+
+  @override
+  Future<void> recordRecentEmoji(String emoji) async {
+    recordedEmojis.add(emoji);
+  }
+
+  @override
+  Future<TypingMemorySnapshot> deleteTypingMemoryEntry({
+    required String pinyinKey,
+    required String text,
+  }) async {
+    final id = '$pinyinKey|$text';
+    storedTypingMemory = TypingMemorySnapshot(
+      entries: storedTypingMemory.entries.where((e) => e.id != id).toList(),
+      bigrams: storedTypingMemory.bigrams,
+      recentEmojis: storedTypingMemory.recentEmojis,
+    );
+    return storedTypingMemory;
+  }
+
+  @override
+  Future<TypingMemorySnapshot> clearTypingMemory() async {
+    storedTypingMemory = const TypingMemorySnapshot();
+    return storedTypingMemory;
+  }
+
+  @override
   Future<void> openSettings() async {
     openSettingsCalls += 1;
   }
@@ -221,13 +277,14 @@ void main() {
       controller.dispose();
     });
 
-    test('composes Chinese Pinyin and commits primary candidate on Space', () async {
+    test('composes Chinese Pinyin and commits primary candidate on Space without leaking draft by default', () async {
       for (final ch in ['n', 'i', 'h', 'a', 'o']) {
         await controller.onCharacterKey(ch);
       }
       expect(controller.isComposing, isTrue);
       expect(controller.composingDisplay, "ni'hao");
-      expect(bridge.composingTexts.last, "ni'hao");
+      // Default hideComposingText=true keeps uncommitted Pinyin out of host apps.
+      expect(bridge.composingTexts, isEmpty);
       expect(controller.candidates.first.text, '你好');
 
       await controller.onSpace();
@@ -245,7 +302,24 @@ void main() {
       expect(bridge.committedTexts, ['你好']);
       expect(controller.composingRaw, 'ma');
       expect(controller.composingDisplay, 'ma');
-      expect(bridge.composingTexts.last, 'ma');
+      expect(bridge.composingTexts, isEmpty);
+    });
+
+    test('inline composing syncs to host when hideComposingText is disabled', () async {
+      bridge.onSettingsChanged?.call(
+        const ImeSettings(hideComposingText: false),
+      );
+      for (final ch in ['n', 'i', 'h', 'a', 'o']) {
+        await controller.onCharacterKey(ch);
+      }
+      expect(bridge.composingTexts.last, "ni'hao");
+
+      // Backspacing to empty clears host composing text when inline sync is on.
+      for (var i = 0; i < 5; i++) {
+        await controller.onBackspace();
+      }
+      expect(controller.isComposing, isFalse);
+      expect(bridge.committedTexts.last, '');
     });
 
     test('Enter commits raw Pinyin when composing and triggers editor action when idle', () async {
@@ -269,7 +343,8 @@ void main() {
 
       await controller.onBackspace();
       expect(controller.isComposing, isFalse);
-      expect(bridge.committedTexts.last, '');
+      // With default anti-leak composing, cancelling draft sends zero host edits.
+      expect(bridge.committedTexts, isEmpty);
       expect(bridge.deleteCount, 0);
 
       await controller.onBackspace();
@@ -403,7 +478,7 @@ void main() {
       }
       expect(controller.isComposing, isTrue);
       expect(controller.composingDisplay, "ni'hao");
-      expect(bridge.composingTexts.last, "ni'hao");
+      expect(bridge.composingTexts, isEmpty);
       expect(controller.candidates.first.text, '你好');
 
       await controller.onSpace();
@@ -492,6 +567,11 @@ void main() {
         keyAnimationEnabled: false,
         keyPreviewEnabled: true,
         bottomClipboardBarEnabled: true,
+        typingMemoryEnabled: false,
+        hideComposingText: false,
+        secureWindowEnabled: false,
+        blockAccessibilityScrape: false,
+        incognitoMode: true,
       );
       final restored = ImeSettings.fromMap(original.toMap());
       expect(restored, original);
@@ -502,6 +582,11 @@ void main() {
       expect(restored.keyAnimationEnabled, isFalse);
       expect(restored.layoutMode, ImeLayoutMode.nineKey);
       expect(restored.bottomClipboardBarEnabled, isTrue);
+      expect(restored.typingMemoryEnabled, isFalse);
+      expect(restored.hideComposingText, isFalse);
+      expect(restored.secureWindowEnabled, isFalse);
+      expect(restored.blockAccessibilityScrape, isFalse);
+      expect(restored.incognitoMode, isTrue);
       expect(
         restored.keyboardHeightDp(isLandscape: false),
         const ImeSettings().keyboardHeightDp(isLandscape: false) + 40,
@@ -533,6 +618,176 @@ void main() {
       expect(controller.layout, KeyboardLayout.skinPicker);
       controller.openSkinPanel();
       expect(controller.layout, KeyboardLayout.zhQwerty);
+    });
+
+    test('learns multi-step custom phrases, context bigrams, and persists recent emojis', () async {
+      // Load pre-existing typing memory on initialize.
+      bridge.storedTypingMemory = const TypingMemorySnapshot(
+        entries: [
+          TypingMemoryEntry(
+            pinyinKey: 'shi',
+            text: '事',
+            count: 3,
+            lastUsed: 1000,
+          ),
+        ],
+        recentEmojis: ['🚀'],
+      );
+      await controller.initialize();
+      expect(controller.recentEmojis.first, '🚀');
+
+      for (final ch in 'shi'.split('')) {
+        await controller.onCharacterKey(ch);
+      }
+      expect(controller.candidates.first.text, '事');
+      await controller.clearComposing();
+
+      // Compose an unlisted name `王小明` char-by-char -> learns custom phrase.
+      for (final ch in 'wangxiaoming'.split('')) {
+        await controller.onCharacterKey(ch);
+      }
+      await controller.selectCandidate(
+        controller.candidates.firstWhere((c) => c.text == '王'),
+      );
+      await controller.selectCandidate(
+        controller.candidates.firstWhere((c) => c.text == '小'),
+      );
+      await controller.selectCandidate(
+        controller.candidates.firstWhere((c) => c.text == '明'),
+      );
+      expect(
+        bridge.recordedSelections.any(
+          (r) =>
+              r.pinyinKey == "wang'xiao'ming" &&
+              r.text == '王小明' &&
+              r.isUserPhrase,
+        ),
+        isTrue,
+      );
+
+      // Re-typing `wangxiaoming` immediately surfaces `王小明` at #1.
+      for (final ch in 'wangxiaoming'.split('')) {
+        await controller.onCharacterKey(ch);
+      }
+      expect(controller.candidates.first.text, '王小明');
+      await controller.clearComposing();
+
+      // Contextual bigram: commit `吃` then select `饭`.
+      for (final ch in 'chi'.split('')) {
+        await controller.onCharacterKey(ch);
+      }
+      await controller.selectCandidate(
+        controller.candidates.firstWhere((c) => c.text == '吃'),
+      );
+      for (final ch in 'fan'.split('')) {
+        await controller.onCharacterKey(ch);
+      }
+      await controller.selectCandidate(
+        controller.candidates.firstWhere((c) => c.text == '饭'),
+      );
+      expect(
+        bridge.recordedSelections.last.previousText,
+        '吃',
+      );
+
+      // Next time after `吃`, `fan` ranks `饭` at #1.
+      for (final ch in 'chi'.split('')) {
+        await controller.onCharacterKey(ch);
+      }
+      await controller.selectCandidate(
+        controller.candidates.firstWhere((c) => c.text == '吃'),
+      );
+      for (final ch in 'fan'.split('')) {
+        await controller.onCharacterKey(ch);
+      }
+      expect(controller.candidates.first.text, '饭');
+      await controller.clearComposing();
+
+      // Selecting an emoji persists it.
+      await controller.onEmojiSelected('🎯');
+      expect(controller.recentEmojis.first, '🎯');
+      expect(bridge.recordedEmojis, ['🎯']);
+
+      // External memory clear (from Companion App) resets engine & recent emojis.
+      bridge.onTypingMemoryUpdated?.call(const TypingMemorySnapshot());
+      for (final ch in 'wangxiaoming'.split('')) {
+        await controller.onCharacterKey(ch);
+      }
+      expect(controller.candidates.first.text, isNot('王小明'));
+      expect(controller.recentEmojis.first, '😀');
+    });
+
+    test('never records typing memory in password fields or when disabled in settings', () async {
+      // Disable typing memory via settings.
+      bridge.onSettingsChanged?.call(
+        const ImeSettings(typingMemoryEnabled: false),
+      );
+      for (final ch in 'shi'.split('')) {
+        await controller.onCharacterKey(ch);
+      }
+      final shiAlt = controller.candidates.firstWhere((c) => c.text == '事');
+      await controller.selectCandidate(shiAlt);
+      await controller.onEmojiSelected('🌟');
+      expect(bridge.recordedSelections, isEmpty);
+      expect(bridge.recordedEmojis, isEmpty);
+
+      // Re-enable memory, but enter a password field -> still never records,
+      // suppresses key preview and composing sync.
+      bridge.onStartInputView?.call(
+        const EditorState(isPassword: true),
+        const ImeSettings(
+          typingMemoryEnabled: true,
+          hideComposingText: false,
+        ),
+        false,
+        false,
+      );
+      expect(controller.isPrivateSession, isTrue);
+      expect(controller.shouldShowKeyPreview, isFalse);
+      expect(controller.shouldSyncComposingToHost, isFalse);
+      await controller.onEmojiSelected('🔐');
+      expect(bridge.recordedEmojis, isEmpty);
+
+      // IME_FLAG_NO_PERSONALIZED_LEARNING also enforces private session.
+      bridge.onStartInputView?.call(
+        const EditorState(noPersonalizedLearning: true),
+        const ImeSettings(
+          typingMemoryEnabled: true,
+          hideComposingText: false,
+        ),
+        false,
+        false,
+      );
+      expect(controller.isPrivateSession, isTrue);
+      expect(controller.shouldShowKeyPreview, isFalse);
+      expect(controller.shouldSyncComposingToHost, isFalse);
+      for (final ch in 'shi'.split('')) {
+        await controller.onCharacterKey(ch);
+      }
+      expect(bridge.composingTexts, isEmpty);
+      await controller.onSpace();
+      expect(bridge.recordedSelections, isEmpty);
+
+      // Manual incognito mode also blocks learning, preview, and composing sync.
+      bridge.onStartInputView?.call(
+        const EditorState(),
+        const ImeSettings(
+          typingMemoryEnabled: true,
+          hideComposingText: false,
+          incognitoMode: true,
+        ),
+        false,
+        false,
+      );
+      expect(controller.isPrivateSession, isTrue);
+      expect(controller.shouldShowKeyPreview, isFalse);
+      expect(controller.shouldSyncComposingToHost, isFalse);
+      for (final ch in 'nihao'.split('')) {
+        await controller.onCharacterKey(ch);
+      }
+      expect(bridge.composingTexts, isEmpty);
+      await controller.onSpace();
+      expect(bridge.recordedSelections, isEmpty);
     });
   });
 }

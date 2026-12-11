@@ -41,7 +41,7 @@ class _KeyboardShellState extends State<KeyboardShell> {
     final box = _shellKey.currentContext?.findRenderObject() as RenderBox?;
     if (box == null || !box.hasSize) return;
     _shellWidth = box.size.width;
-    if (!widget.controller.settings.keyPreviewEnabled) return;
+    if (!widget.controller.shouldShowKeyPreview) return;
     final origin = box.localToGlobal(Offset.zero);
     final localRect = globalRect.shift(-origin);
     setState(() {

@@ -41,6 +41,7 @@ class _WidgetFakeBridge implements ImeBridge {
     SettingsChangedCallback? onSettingsChanged,
     ConfigChangedCallback? onConfigChanged,
     ClipboardUpdatedCallback? onClipboardUpdated,
+    TypingMemoryUpdatedCallback? onTypingMemoryUpdated,
   }) {
     _onStartInputView = onStartInputView;
   }
@@ -164,6 +165,33 @@ class _WidgetFakeBridge implements ImeBridge {
     ];
     return _snapshot();
   }
+
+  @override
+  Future<TypingMemorySnapshot> getTypingMemory() async =>
+      const TypingMemorySnapshot();
+
+  @override
+  Future<void> recordTypingSelection({
+    required String pinyinKey,
+    required String text,
+    bool isUserPhrase = false,
+    String? previousText,
+    int? timestampMs,
+  }) async {}
+
+  @override
+  Future<void> recordRecentEmoji(String emoji) async {}
+
+  @override
+  Future<TypingMemorySnapshot> deleteTypingMemoryEntry({
+    required String pinyinKey,
+    required String text,
+  }) async =>
+      const TypingMemorySnapshot();
+
+  @override
+  Future<TypingMemorySnapshot> clearTypingMemory() async =>
+      const TypingMemorySnapshot();
 
   @override
   Future<void> openSettings() async {
@@ -718,6 +746,42 @@ void main() {
     await controller.toggleClipboardPopup(anchorRight: true);
     await tester.pumpAndSettle();
     expect(find.text('剪贴板'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('private session hides key preview bubbles and shows incognito indicator', (tester) async {
+    final bridge = _WidgetFakeBridge();
+    final controller = ImeController(bridge: bridge);
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.bottomCenter,
+            child: KeyboardShell(controller: controller),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.byKey(const ValueKey('private_session_dot')), findsNothing);
+
+    bridge._onStartInputView?.call(
+      const EditorState(isPassword: true),
+      const ImeSettings(keyPreviewEnabled: true),
+      false,
+      false,
+    );
+    await tester.pump();
+    expect(find.byKey(const ValueKey('private_session_dot')), findsOneWidget);
+
+    // Holding a key in password mode must NOT pop up a floating preview bubble.
+    final gesture = await tester.startGesture(tester.getCenter(find.text('q')));
+    await tester.pump();
+    expect(find.text('q'), findsOneWidget);
+    await gesture.up();
+    await tester.pump();
     expect(tester.takeException(), isNull);
   });
 }

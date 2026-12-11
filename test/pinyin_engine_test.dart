@@ -1,6 +1,7 @@
 import 'package:android_ime_flutter/ime/pinyin/pinyin_engine.dart';
 import 'package:android_ime_flutter/ime/pinyin/pinyin_syllables.dart';
 import 'package:android_ime_flutter/ime/pinyin/t9.dart';
+import 'package:android_ime_flutter/shared/ime_models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -202,6 +203,108 @@ void main() {
       expect(separated.display, "xi'an");
       expect(separated.candidates.first.text, '西安');
       expect(separated.candidates.first.consumedLength, 5);
+    });
+  });
+
+  group('Typing preference memory', () {
+    test('persists frequency, recency, user phrases, and bigrams across engine restarts', () {
+      final engine1 = PinyinEngine();
+
+      // 1. Boost alternate single character with recency tie-breaker.
+      final shiBefore = engine1.query('shi');
+      final shiEvent = shiBefore.firstWhere((c) => c.text == '事');
+      final shiCity = shiBefore.firstWhere((c) => c.text == '市');
+      engine1.recordSelection(shiEvent, timestampMs: 1000);
+      engine1.recordSelection(shiCity, timestampMs: 2000);
+      // Equal count (1 vs 1): more recently used `市` wins.
+      expect(engine1.query('shi').first.text, '市');
+      // Higher count (2 vs 1): `事` wins.
+      engine1.recordSelection(shiEvent, timestampMs: 3000);
+      expect(engine1.query('shi').first.text, '事');
+
+      // 2. Learn custom multi-syllable user phrase.
+      final learned = engine1.recordUserPhrase(
+        "wang'xiao'ming",
+        '王小明',
+        timestampMs: 4000,
+      );
+      expect(learned, isNotNull);
+      expect(learned!.isUserPhrase, isTrue);
+
+      // 3. Learn contextual bigram (`吃` -> `饭`).
+      engine1.recordBigram('吃', '饭', timestampMs: 5000);
+
+      // Round-trip serialize and restore into a brand new engine instance.
+      final exported = engine1.exportTypingMemory(recentEmojis: const ['🔥']);
+      final restoredSnapshot = TypingMemorySnapshot.fromMap(exported.toMap());
+      expect(restoredSnapshot, exported);
+
+      final engine2 = PinyinEngine();
+      engine2.loadTypingMemory(restoredSnapshot);
+
+      // Frequency preference survived restart.
+      expect(engine2.query('shi').first.text, '事');
+
+      // Custom phrase works in 26-key exact, prefix, jianpin, sentence, and T9.
+      expect(engine2.query('wangxiaoming').first.text, '王小明');
+      expect(engine2.query('wangxiaom').first.text, '王小明');
+      expect(engine2.query('wxm').first.text, '王小明');
+      expect(
+        engine2.query('woxihuanwangxiaoming').first.text,
+        '我喜欢王小明',
+      );
+      expect(
+        engine2.decodeT9(t9DigitsOf('wangxiaoming')).candidates.first.text,
+        '王小明',
+      );
+      expect(engine2.decodeT9('996').candidates.first.text, '王小明');
+
+      // Contextual bigram boosts `饭` after `吃` without polluting neutral query.
+      final neutralFan = engine2.query('fan').first.text;
+      final afterEat = engine2.query('fan', contextWord: '吃').first.text;
+      expect(afterEat, '饭');
+      expect(neutralFan, isNot('饭'));
+    });
+
+    test('T9 boosts user-preferred single char across competing syllables', () {
+      final engine = PinyinEngine();
+      final before = engine.decodeT9('3364');
+      expect(before.candidates.first.text, '等');
+      final fengChar = before.candidates.firstWhere((c) => c.text == '奉');
+
+      engine.recordSelection(fengChar);
+      final after = engine.decodeT9('3364');
+      expect(after.candidates.first.text, '奉');
+    });
+
+    test('respects memoryEnabled toggle, individual deletion, and clearAll', () {
+      final engine = PinyinEngine();
+      engine.recordUserPhrase("ku'luo", '库洛');
+      expect(engine.query('kuluo').first.text, '库洛');
+      expect(engine.query('kl').first.text, '库洛');
+      expect(engine.decodeT9('58586').candidates.first.text, '库洛');
+
+      // Pausing memory hides learned preferences without deleting them.
+      engine.memoryEnabled = false;
+      expect(engine.query('kuluo').first.text, isNot('库洛'));
+      // Selections made while disabled are ignored.
+      engine.recordUserPhrase("lin'shuo", '林硕');
+      engine.memoryEnabled = true;
+      expect(engine.query('kuluo').first.text, '库洛');
+      expect(engine.query('linshuo').any((c) => c.text == '林硕'), isFalse);
+
+      // Removing one entry removes custom phrase from all indexes.
+      engine.removeMemoryEntry("ku'luo", '库洛');
+      expect(engine.query('kuluo').any((c) => c.text == '库洛'), isFalse);
+      expect(engine.query('kl').any((c) => c.text == '库洛'), isFalse);
+
+      // Clearing resets all remaining preferences.
+      final shiAlt = engine.query('shi').firstWhere((c) => c.text == '事');
+      engine.recordSelection(shiAlt);
+      expect(engine.query('shi').first.text, '事');
+      engine.clearTypingMemory();
+      expect(engine.query('shi').first.text, isNot('事'));
+      expect(engine.exportTypingMemory().isEmpty, isTrue);
     });
   });
 }

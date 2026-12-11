@@ -279,6 +279,7 @@ class _PreviewBridge implements ImeBridge {
     SettingsChangedCallback? onSettingsChanged,
     ConfigChangedCallback? onConfigChanged,
     ClipboardUpdatedCallback? onClipboardUpdated,
+    TypingMemoryUpdatedCallback? onTypingMemoryUpdated,
   }) {
     _onStartInputView = onStartInputView;
   }
@@ -373,6 +374,33 @@ class _PreviewBridge implements ImeBridge {
   @override
   Future<ClipboardSnapshot> togglePinPhrase(String id) async =>
       getClipboardData();
+
+  @override
+  Future<TypingMemorySnapshot> getTypingMemory() async =>
+      const TypingMemorySnapshot();
+
+  @override
+  Future<void> recordTypingSelection({
+    required String pinyinKey,
+    required String text,
+    bool isUserPhrase = false,
+    String? previousText,
+    int? timestampMs,
+  }) async {}
+
+  @override
+  Future<void> recordRecentEmoji(String emoji) async {}
+
+  @override
+  Future<TypingMemorySnapshot> deleteTypingMemoryEntry({
+    required String pinyinKey,
+    required String text,
+  }) async =>
+      const TypingMemorySnapshot();
+
+  @override
+  Future<TypingMemorySnapshot> clearTypingMemory() async =>
+      const TypingMemorySnapshot();
 
   @override
   Future<void> openSettings() async {}

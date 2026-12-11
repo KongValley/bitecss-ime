@@ -101,6 +101,21 @@ void main() {
     await tapKey(tester, 'seg_language_en');
     expect(bridge.savedSettings.last.defaultLanguage, ImeLanguage.en);
 
+    await tapKey(tester, 'switch_hide_composing');
+    expect(bridge.savedSettings.last.hideComposingText, isFalse);
+
+    await tapKey(tester, 'switch_secure_window');
+    expect(bridge.savedSettings.last.secureWindowEnabled, isFalse);
+
+    await tapKey(tester, 'switch_block_accessibility');
+    expect(bridge.savedSettings.last.blockAccessibilityScrape, isFalse);
+
+    await tapKey(tester, 'switch_incognito');
+    expect(bridge.savedSettings.last.incognitoMode, isTrue);
+
+    await tapKey(tester, 'switch_typing_memory');
+    expect(bridge.savedSettings.last.typingMemoryEnabled, isFalse);
+
     await tapKey(tester, 'seg_haptic_strong');
     expect(bridge.savedSettings.last.hapticStrength, ImeHapticStrength.strong);
     expect(bridge.feedback, contains(ImeFeedbackType.standard));
@@ -261,6 +276,83 @@ void main() {
     bridge.setSettingsChangedHandler(null);
   });
 
+  testWidgets('typing memory section filters, deletes, clears, and reacts to live updates',
+      (tester) async {
+    final bridge = await pumpApp(tester);
+    await reveal(tester, find.byKey(const ValueKey('section_typing_memory')));
+
+    expect(find.text('王小明'), findsOneWidget);
+    expect(find.text('奉化'), findsOneWidget);
+
+    // Filter to user phrases only -> built-in `奉化` hidden, `王小明` & `库洛` shown.
+    await tapKey(tester, 'seg_memory_phrases');
+    expect(find.text('王小明'), findsOneWidget);
+    expect(find.text('库洛'), findsOneWidget);
+    expect(find.text('奉化'), findsNothing);
+
+    // Delete individual learned phrase.
+    await tapKey(tester, "memory_delete_ku'luo|库洛");
+    expect(bridge.deletedMemoryIds, ["ku'luo|库洛"]);
+    expect(find.text('库洛'), findsNothing);
+
+    // Live update from IME immediately renders newly learned word.
+    bridge.emitTypingMemory(
+      const TypingMemorySnapshot(
+        entries: [
+          TypingMemoryEntry(
+            pinyinKey: "xin'ci",
+            text: '新词',
+            count: 2,
+            lastUsed: 9000,
+            isUserPhrase: true,
+          ),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('新词'), findsOneWidget);
+
+    // Clear all memory.
+    await tapKey(tester, 'memory_clear_all');
+    expect(bridge.clearedTypingMemory, 1);
+    expect(find.text('新词'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('method channel forwards onTypingMemoryUpdated to the handler',
+      (tester) async {
+    const channel = MethodChannel('android_ime_flutter/app_memory_test');
+    final bridge = MethodChannelCompanionAppBridge(channel: channel);
+    TypingMemorySnapshot? received;
+    bridge.setTypingMemoryUpdatedHandler((next) => received = next);
+
+    await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .handlePlatformMessage(
+      'android_ime_flutter/app_memory_test',
+      const StandardMethodCodec().encodeMethodCall(
+        const MethodCall('onTypingMemoryUpdated', {
+          'entries': [
+            {
+              'pinyinKey': "ni'hao",
+              'text': '你好',
+              'count': 4,
+              'lastUsed': 1234,
+              'isUserPhrase': false,
+            },
+          ],
+          'bigrams': [],
+          'recentEmojis': ['🔥'],
+        }),
+      ),
+      (ByteData? data) {},
+    );
+
+    expect(received?.entries.single.text, '你好');
+    expect(received?.recentEmojis, ['🔥']);
+
+    bridge.setTypingMemoryUpdatedHandler(null);
+  });
+
   testWidgets('fits a 320dp-wide screen in every theme', (tester) async {
     for (final themeMode in ThemeMode.values) {
       await pumpApp(
@@ -272,6 +364,8 @@ void main() {
         'section_status',
         'section_layout',
         'section_appearance',
+        'section_privacy_guard',
+        'section_typing_memory',
         'section_feedback',
         'section_clipboard',
         'section_sandbox',

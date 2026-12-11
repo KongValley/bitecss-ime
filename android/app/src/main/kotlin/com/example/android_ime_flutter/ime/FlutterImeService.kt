@@ -8,6 +8,7 @@ import android.inputmethodservice.InputMethodService
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.InputType
 import android.util.TypedValue
 import android.view.KeyEvent
@@ -15,6 +16,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
@@ -40,6 +43,7 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
     private var imeFlutterView: ImeFlutterView? = null
 
     private var hasComposingText = false
+    private var lastSelfEditUptimeMs = 0L
     private var currentEditorInfo: EditorInfo? = null
     private var keyboardHeightPx = 0
     private var bottomInsetPx = 0
@@ -55,6 +59,7 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
         mainHandler.post {
             cachedSettings = updated
             updateKeyboardHeightFromSettings(updated)
+            applyPrivacyProtections(updated)
             methodChannel?.invokeMethod("onSettingsChanged", updated)
         }
     }
@@ -62,6 +67,12 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
     private val clipboardStoreListener = ImeClipboardStore.Listener { snapshot ->
         mainHandler.post {
             methodChannel?.invokeMethod("onClipboardUpdated", snapshot)
+        }
+    }
+
+    private val typingMemoryStoreListener = ImeTypingMemoryStore.Listener { snapshot ->
+        mainHandler.post {
+            methodChannel?.invokeMethod("onTypingMemoryUpdated", snapshot)
         }
     }
 
@@ -88,6 +99,7 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
 
         ImeSettingsStore.addListener(settingsListener)
         ImeClipboardStore.addListener(clipboardStoreListener)
+        ImeTypingMemoryStore.addListener(typingMemoryStoreListener)
         clipboardManager = (getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager)?.also {
             it.addPrimaryClipChangedListener(primaryClipChangedListener)
         }
@@ -108,9 +120,37 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
         }
         imeFlutterView = flutterView
 
-        updateKeyboardHeightFromSettings(ImeSettingsStore.load(this))
+        val currentSettings = ImeSettingsStore.load(this)
+        cachedSettings = currentSettings
+        updateKeyboardHeightFromSettings(currentSettings)
 
-        val container = FrameLayout(this)
+        val blockAccessibility =
+            (currentSettings["blockAccessibilityScrape"] as? Boolean) ?: true
+        flutterView.setBlockAccessibilityScrape(blockAccessibility)
+
+        val container = object : FrameLayout(this) {
+            override fun onRequestSendAccessibilityEvent(
+                child: View,
+                event: AccessibilityEvent,
+            ): Boolean {
+                val blocked = (cachedSettings["blockAccessibilityScrape"] as? Boolean) ?: true
+                if (blocked) return false
+                return super.onRequestSendAccessibilityEvent(child, event)
+            }
+        }
+        container.filterTouchesWhenObscured = true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            container.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            container.importantForContentCapture =
+                View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
+        }
+        container.importantForAccessibility = if (blockAccessibility) {
+            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        } else {
+            View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        }
         container.setBackgroundColor(currentBackdropColor)
         container.layoutParams = ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -160,6 +200,7 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
             override fun onViewAttachedToWindow(v: View) {
                 v.requestApplyInsets()
                 applySystemBarAppearance()
+                applyPrivacyProtections(cachedSettings)
             }
 
             override fun onViewDetachedFromWindow(v: View) = Unit
@@ -182,6 +223,7 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
         val settings = ImeSettingsStore.load(this)
         cachedSettings = settings
         updateKeyboardHeightFromSettings(settings)
+        applyPrivacyProtections(settings)
         capturePrimaryClip()
         flutterEngine?.lifecycleChannel?.appIsResumed()
 
@@ -197,6 +239,7 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
         super.onWindowShown()
         flutterEngine?.lifecycleChannel?.appIsResumed()
         applySystemBarAppearance()
+        applyPrivacyProtections(cachedSettings)
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
@@ -246,7 +289,15 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
             candidatesStart,
             candidatesEnd
         )
-        if (!hasComposingText) return
+        if (!hasComposingText) {
+            val selectionChanged = oldSelStart != newSelStart || oldSelEnd != newSelEnd
+            val outsideRecentSelfEdit =
+                SystemClock.uptimeMillis() - lastSelfEditUptimeMs > 180L
+            if (selectionChanged && outsideRecentSelfEdit) {
+                methodChannel?.invokeMethod("onSelectionReset", null)
+            }
+            return
+        }
 
         val composingLost = candidatesStart == -1 && candidatesEnd == -1
         val cursorOutsideComposing =
@@ -260,6 +311,7 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
     override fun onDestroy() {
         ImeSettingsStore.removeListener(settingsListener)
         ImeClipboardStore.removeListener(clipboardStoreListener)
+        ImeTypingMemoryStore.removeListener(typingMemoryStoreListener)
         clipboardManager?.removePrimaryClipChangedListener(primaryClipChangedListener)
         clipboardManager = null
         methodChannel?.setMethodCallHandler(null)
@@ -278,6 +330,7 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
                 val text = call.argument<String>("text") ?: ""
                 val newCursorPosition = call.argument<Int>("newCursorPosition") ?: 1
                 hasComposingText = false
+                lastSelfEditUptimeMs = SystemClock.uptimeMillis()
                 currentInputConnection?.commitText(text, newCursorPosition)
                 result.success(true)
             }
@@ -285,21 +338,25 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
                 val text = call.argument<String>("text") ?: ""
                 val newCursorPosition = call.argument<Int>("newCursorPosition") ?: 1
                 hasComposingText = text.isNotEmpty()
+                lastSelfEditUptimeMs = SystemClock.uptimeMillis()
                 currentInputConnection?.setComposingText(text, newCursorPosition)
                 result.success(true)
             }
             "finishComposingText" -> {
                 hasComposingText = false
+                lastSelfEditUptimeMs = SystemClock.uptimeMillis()
                 currentInputConnection?.finishComposingText()
                 result.success(true)
             }
             "deleteSurroundingText" -> {
                 val beforeLength = call.argument<Int>("beforeLength") ?: 1
                 val afterLength = call.argument<Int>("afterLength") ?: 0
+                lastSelfEditUptimeMs = SystemClock.uptimeMillis()
                 handleDeleteSurroundingText(beforeLength, afterLength)
                 result.success(true)
             }
             "performEnterAction" -> {
+                lastSelfEditUptimeMs = SystemClock.uptimeMillis()
                 handlePerformEnterAction()
                 result.success(true)
             }
@@ -400,6 +457,55 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
                 val id = call.argument<String>("id") ?: ""
                 result.success(ImeClipboardStore.togglePinPhrase(this, id))
             }
+            "getTypingMemory" -> {
+                result.success(ImeTypingMemoryStore.loadSnapshot(this))
+            }
+            "recordTypingSelection" -> {
+                val pinyinKey = call.argument<String>("pinyinKey") ?: ""
+                val text = call.argument<String>("text") ?: ""
+                val isUserPhrase = call.argument<Boolean>("isUserPhrase") ?: false
+                val previousText = call.argument<String>("previousText")
+                val timestampMs = (call.argument<Number>("timestampMs")?.toLong()) ?: System.currentTimeMillis()
+                ImeTypingMemoryStore.recordSelection(
+                    context = this,
+                    pinyinKey = pinyinKey,
+                    text = text,
+                    isUserPhrase = isUserPhrase,
+                    previousText = previousText,
+                    timestampMs = timestampMs,
+                    excludeListener = typingMemoryStoreListener,
+                )
+                result.success(true)
+            }
+            "recordRecentEmoji" -> {
+                val emoji = call.argument<String>("emoji") ?: ""
+                ImeTypingMemoryStore.recordRecentEmoji(
+                    context = this,
+                    emoji = emoji,
+                    excludeListener = typingMemoryStoreListener,
+                )
+                result.success(true)
+            }
+            "deleteTypingMemoryEntry" -> {
+                val pinyinKey = call.argument<String>("pinyinKey") ?: ""
+                val text = call.argument<String>("text") ?: ""
+                result.success(
+                    ImeTypingMemoryStore.deleteEntry(
+                        context = this,
+                        pinyinKey = pinyinKey,
+                        text = text,
+                        excludeListener = typingMemoryStoreListener,
+                    )
+                )
+            }
+            "clearTypingMemory" -> {
+                result.success(
+                    ImeTypingMemoryStore.clearAll(
+                        context = this,
+                        excludeListener = typingMemoryStoreListener,
+                    )
+                )
+            }
             "openSettings" -> {
                 requestHideSelf(0)
                 val intent = Intent(this, MainActivity::class.java).apply {
@@ -416,6 +522,8 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
         runCatching {
             val settings = ImeSettingsStore.load(this)
             if (settings["clipboardEnabled"] != true) return
+            if (settings["incognitoMode"] == true) return
+            if (isCurrentEditorPrivate()) return
             val manager = clipboardManager ?: return
             val clip = manager.primaryClip ?: return
             if (clip.itemCount <= 0) return
@@ -428,7 +536,50 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
             }
             val text = clip.getItemAt(0).coerceToText(this)?.toString() ?: return
             if (text.isBlank()) return
+            if (ImeSecureCrypto.isLikelySensitiveSecret(text)) return
             ImeClipboardStore.addClip(this, text)
+        }
+    }
+
+    private fun isCurrentEditorPrivate(): Boolean {
+        val info = currentEditorInfo ?: return false
+        val inputType = info.inputType
+        val inputClass = inputType and InputType.TYPE_MASK_CLASS
+        val variation = inputType and InputType.TYPE_MASK_VARIATION
+        val isPassword = (inputClass == InputType.TYPE_CLASS_TEXT && (
+            variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+                variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
+                variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+            )) || (inputClass == InputType.TYPE_CLASS_NUMBER &&
+            variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD)
+        val noLearning = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            (info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
+        return isPassword || noLearning
+    }
+
+    private fun applyPrivacyProtections(settings: Map<String, Any>) {
+        val secureWindow = (settings["secureWindowEnabled"] as? Boolean) ?: true
+        val blockAccessibility = (settings["blockAccessibilityScrape"] as? Boolean) ?: true
+
+        imeFlutterView?.setBlockAccessibilityScrape(blockAccessibility)
+        imeFlutterView?.filterTouchesWhenObscured = true
+        containerView?.filterTouchesWhenObscured = true
+        containerView?.importantForAccessibility = if (blockAccessibility) {
+            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        } else {
+            View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        }
+
+        val dialogWindow = window?.window ?: return
+        if (secureWindow) {
+            dialogWindow.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            dialogWindow.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching {
+                dialogWindow.setHideOverlayWindows(secureWindow)
+            }
         }
     }
 
@@ -524,6 +675,7 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
                 "isUri" to false,
                 "isMultiline" to false,
                 "autoCap" to false,
+                "noPersonalizedLearning" to false,
                 "imeAction" to "newline",
             )
         }
@@ -576,6 +728,9 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
             }
         }
 
+        val noPersonalizedLearning = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            (info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
+
         return mapOf(
             "isPassword" to isPassword,
             "isNumber" to isNumber,
@@ -583,6 +738,7 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
             "isUri" to isUri,
             "isMultiline" to isMultiline,
             "autoCap" to autoCap,
+            "noPersonalizedLearning" to noPersonalizedLearning,
             "imeAction" to imeAction,
         )
     }

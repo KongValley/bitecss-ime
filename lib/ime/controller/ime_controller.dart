@@ -45,6 +45,7 @@ class ImeController extends ChangeNotifier {
       onSettingsChanged: _handleSettingsChanged,
       onConfigChanged: _handleConfigChanged,
       onClipboardUpdated: _handleClipboardUpdated,
+      onTypingMemoryUpdated: _handleTypingMemoryUpdated,
     );
   }
 
@@ -75,11 +76,17 @@ class ImeController extends ChangeNotifier {
   String? _t9LockedSyllable;
   List<ClipboardItem> _clipboardItems = const [];
   List<QuickPhrase> _phrases = const [];
+  final List<PinyinCandidate> _sessionSelections = [];
+  String? _lastCommittedWord;
+  String? _sessionContextWord;
+  bool _hostHasComposing = false;
 
-  final List<String> _recentEmojis = [
+  static const List<String> _defaultRecentEmojis = [
     '😀', '😂', '❤️', '👍', '🙏', '🔥', '🎉', '😊',
     '🤔', '😭', '🥰', '✨', '👌', '😎', '🥳', '💯',
   ];
+
+  final List<String> _recentEmojis = List<String>.of(_defaultRecentEmojis);
 
   ImeSettings get settings => _settings;
   ImeLanguage get primaryLanguage => _primaryLanguage;
@@ -105,6 +112,14 @@ class ImeController extends ChangeNotifier {
 
   bool get isChineseMode => _primaryLanguage == ImeLanguage.zh;
   bool get isComposing => _composingRaw.isNotEmpty;
+  bool get isPrivateSession =>
+      _settings.incognitoMode || _editor.isPrivateField;
+  bool get shouldShowKeyPreview =>
+      _settings.keyPreviewEnabled && !isPrivateSession;
+  bool get shouldSyncComposingToHost =>
+      !_settings.hideComposingText && !isPrivateSession;
+  bool get _canLearnTyping =>
+      _settings.typingMemoryEnabled && !isPrivateSession;
 
   bool get isDarkTheme => switch (_settings.themeMode) {
         ImeThemeMode.system => _isDarkSystem,
@@ -126,6 +141,8 @@ class ImeController extends ChangeNotifier {
       _applySettings(loaded, syncLanguageFromDefault: true);
       final snapshot = await _bridge.getClipboardData();
       _applyClipboardSnapshot(snapshot);
+      final memory = await _bridge.getTypingMemory();
+      _applyTypingMemory(memory);
     } catch (_) {
       // Tests or headless environments may skip native calls.
     }
@@ -137,6 +154,7 @@ class ImeController extends ChangeNotifier {
 
   void _handleStartInput(EditorState editor) {
     _editor = editor;
+    _lastCommittedWord = null;
     _clearComposingLocal();
     _applyLayoutForEditor(editor);
     notifyListeners();
@@ -151,6 +169,7 @@ class ImeController extends ChangeNotifier {
     _editor = editor;
     _isDarkSystem = isDarkTheme;
     _isLandscape = isLandscape;
+    _lastCommittedWord = null;
     _clearComposingLocal();
     _applySettings(settings, syncLanguageFromDefault: false);
     _applyLayoutForEditor(editor);
@@ -160,18 +179,25 @@ class ImeController extends ChangeNotifier {
 
   void _handleFinishInputView() {
     _clipboardPopupOpen = false;
+    _lastCommittedWord = null;
     _clearComposingLocal();
     notifyListeners();
   }
 
   void _handleSelectionReset() {
+    _lastCommittedWord = null;
     if (_composingRaw.isEmpty && !_candidatesExpanded) return;
     _clearComposingLocal();
     notifyListeners();
   }
 
   void _handleSettingsChanged(ImeSettings settings) {
+    final memoryChanged =
+        settings.typingMemoryEnabled != _settings.typingMemoryEnabled;
     _applySettings(settings, syncLanguageFromDefault: true);
+    if (memoryChanged && _composingRaw.isNotEmpty) {
+      _updatePinyinState();
+    }
     _syncNativeMetrics();
     notifyListeners();
   }
@@ -188,9 +214,30 @@ class ImeController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _handleTypingMemoryUpdated(TypingMemorySnapshot snapshot) {
+    _applyTypingMemory(snapshot);
+    if (_composingRaw.isNotEmpty) {
+      _updatePinyinState();
+    }
+    notifyListeners();
+  }
+
   void _applyClipboardSnapshot(ClipboardSnapshot snapshot) {
     _clipboardItems = snapshot.clipboardItems;
     _phrases = snapshot.phrases;
+  }
+
+  void _applyTypingMemory(TypingMemorySnapshot snapshot) {
+    _pinyinEngine.loadTypingMemory(snapshot);
+    _recentEmojis
+      ..clear()
+      ..addAll(snapshot.recentEmojis);
+    for (final emoji in _defaultRecentEmojis) {
+      if (_recentEmojis.length >= 24) break;
+      if (!_recentEmojis.contains(emoji)) {
+        _recentEmojis.add(emoji);
+      }
+    }
   }
 
   void _applySettings(
@@ -201,6 +248,7 @@ class ImeController extends ChangeNotifier {
         settings.defaultLanguage != _lastDefaultLanguage;
     final layoutModeChanged = settings.layoutMode != _settings.layoutMode;
     _settings = settings;
+    _pinyinEngine.memoryEnabled = settings.typingMemoryEnabled;
     if (syncLanguageFromDefault || defaultLangChanged) {
       _lastDefaultLanguage = settings.defaultLanguage;
       _primaryLanguage = settings.defaultLanguage;
@@ -274,6 +322,21 @@ class ImeController extends ChangeNotifier {
     _t9LeadingSyllables = const [];
     _t9LockedSyllable = null;
     _candidatesExpanded = false;
+    _sessionSelections.clear();
+    _sessionContextWord = null;
+    _hostHasComposing = false;
+  }
+
+  Future<void> _syncComposingToHost() async {
+    if (!shouldSyncComposingToHost) {
+      if (_hostHasComposing) {
+        _hostHasComposing = false;
+        await _bridge.commitText('');
+      }
+      return;
+    }
+    _hostHasComposing = _composingDisplay.isNotEmpty;
+    await _bridge.setComposingText(_composingDisplay);
   }
 
   void _updatePinyinState() {
@@ -286,10 +349,16 @@ class ImeController extends ChangeNotifier {
       _candidatesExpanded = false;
       return;
     }
+    final contextWord = _canLearnTyping
+        ? (_sessionSelections.isEmpty
+            ? _lastCommittedWord
+            : _sessionSelections.last.text)
+        : null;
     if (_layout == KeyboardLayout.zhNineKey) {
       final decoded = _pinyinEngine.decodeT9(
         _composingRaw,
         lockedSyllable: _t9LockedSyllable,
+        contextWord: contextWord,
       );
       _composingDisplay =
           decoded.display.isNotEmpty ? decoded.display : _composingRaw;
@@ -306,7 +375,87 @@ class ImeController extends ChangeNotifier {
     final seg = segmentPinyin(_composingRaw);
     _composingDisplay =
         seg.displayText.isNotEmpty ? seg.displayText : _composingRaw;
-    _candidates = _pinyinEngine.query(_composingRaw);
+    _candidates = _pinyinEngine.query(
+      _composingRaw,
+      contextWord: contextWord,
+    );
+  }
+
+  void _persistSelection(
+    TypingMemoryEntry entry, {
+    String? previousText,
+  }) {
+    unawaited(
+      _bridge
+          .recordTypingSelection(
+            pinyinKey: entry.pinyinKey,
+            text: entry.text,
+            isUserPhrase: entry.isUserPhrase,
+            previousText: previousText,
+            timestampMs: entry.lastUsed,
+          )
+          .catchError((_) {}),
+    );
+  }
+
+  void _learnCandidateSelection(
+    PinyinCandidate candidate, {
+    required bool completesSession,
+  }) {
+    if (!_canLearnTyping) {
+      if (completesSession) {
+        _lastCommittedWord = null;
+        _sessionSelections.clear();
+        _sessionContextWord = null;
+      }
+      return;
+    }
+
+    if (_sessionSelections.isEmpty) {
+      _sessionContextWord = _lastCommittedWord;
+    }
+
+    if (completesSession) {
+      if (_sessionSelections.isEmpty) {
+        final prev = _sessionContextWord;
+        final recorded = _pinyinEngine.recordSelection(
+          candidate,
+          previousText: prev,
+        );
+        if (recorded != null) {
+          _persistSelection(recorded, previousText: prev);
+        }
+        _lastCommittedWord = candidate.text;
+      } else {
+        _sessionSelections.add(candidate);
+        final individual = _pinyinEngine.recordSelection(candidate);
+        if (individual != null) {
+          _persistSelection(individual);
+        }
+        final combinedKey =
+            _sessionSelections.map((c) => c.pinyinKey).join("'");
+        final combinedText = _sessionSelections.map((c) => c.text).join();
+        final prev = _sessionContextWord;
+        final learnedPhrase = _pinyinEngine.recordUserPhrase(
+          combinedKey,
+          combinedText,
+          previousText: prev,
+        );
+        if (learnedPhrase != null) {
+          _persistSelection(learnedPhrase, previousText: prev);
+        }
+        _lastCommittedWord = combinedText;
+      }
+      _sessionSelections.clear();
+      _sessionContextWord = null;
+      return;
+    }
+
+    _sessionSelections.add(candidate);
+    final recorded = _pinyinEngine.recordSelection(candidate);
+    if (recorded != null) {
+      _persistSelection(recorded);
+    }
   }
 
   /// Letters committed when the raw buffer is flushed without a candidate.
@@ -316,8 +465,11 @@ class ImeController extends ChangeNotifier {
 
   Future<void> _commitPendingComposingIfNeeded() async {
     if (_composingRaw.isEmpty) return;
-    final text =
-        _candidates.isNotEmpty ? _candidates.first.text : _composingFallbackText;
+    final candidate = _candidates.isNotEmpty ? _candidates.first : null;
+    if (candidate != null) {
+      _learnCandidateSelection(candidate, completesSession: true);
+    }
+    final text = candidate?.text ?? _composingFallbackText;
     _clearComposingLocal();
     await _bridge.commitText(text);
   }
@@ -331,6 +483,7 @@ class ImeController extends ChangeNotifier {
     if (_layout == KeyboardLayout.zhQwerty) {
       if (_shiftMode != ShiftMode.off) {
         await _commitPendingComposingIfNeeded();
+        _lastCommittedWord = null;
         await _bridge.commitText(lowerChar.toUpperCase());
         if (_shiftMode == ShiftMode.once) {
           _shiftMode = ShiftMode.off;
@@ -343,7 +496,7 @@ class ImeController extends ChangeNotifier {
         if (_composingRaw.isNotEmpty && !_composingRaw.endsWith("'")) {
           _composingRaw = '$_composingRaw\'';
           _updatePinyinState();
-          await _bridge.setComposingText(_composingDisplay);
+          await _syncComposingToHost();
           notifyListeners();
         }
         return;
@@ -352,12 +505,13 @@ class ImeController extends ChangeNotifier {
       if (_composingRaw.length >= 32) return;
       _composingRaw = '$_composingRaw$lowerChar';
       _updatePinyinState();
-      await _bridge.setComposingText(_composingDisplay);
+      await _syncComposingToHost();
       notifyListeners();
       return;
     }
 
     // English QWERTY input.
+    _lastCommittedWord = null;
     final output =
         _shiftMode == ShiftMode.off ? lowerChar : lowerChar.toUpperCase();
     if (_shiftMode == ShiftMode.once) {
@@ -373,6 +527,7 @@ class ImeController extends ChangeNotifier {
   }) async {
     _triggerFeedbackIfNeeded(triggerFeedback, ImeFeedbackType.standard);
     await _commitPendingComposingIfNeeded();
+    _lastCommittedWord = null;
     await _bridge.commitText(text);
     notifyListeners();
   }
@@ -382,15 +537,19 @@ class ImeController extends ChangeNotifier {
     if (_composingRaw.isNotEmpty) {
       _composingRaw = _composingRaw.substring(0, _composingRaw.length - 1);
       if (_composingRaw.isEmpty) {
+        final hadHostComposing = _hostHasComposing;
         _clearComposingLocal();
-        await _bridge.commitText('');
+        if (hadHostComposing) {
+          await _bridge.commitText('');
+        }
       } else {
         _updatePinyinState();
-        await _bridge.setComposingText(_composingDisplay);
+        await _syncComposingToHost();
       }
       notifyListeners();
       return;
     }
+    _lastCommittedWord = null;
     await _bridge.deleteSurroundingText(beforeLength: 1, afterLength: 0);
   }
 
@@ -401,17 +560,20 @@ class ImeController extends ChangeNotifier {
         await selectCandidate(_candidates.first, triggerFeedback: false);
       } else {
         final raw = _composingFallbackText;
+        _lastCommittedWord = null;
         _clearComposingLocal();
         await _bridge.commitText(raw);
         notifyListeners();
       }
       return;
     }
+    _lastCommittedWord = null;
     await _bridge.commitText(' ');
   }
 
   Future<void> onEnter({bool triggerFeedback = true}) async {
     _triggerFeedbackIfNeeded(triggerFeedback, ImeFeedbackType.enter);
+    _lastCommittedWord = null;
     if (_composingRaw.isNotEmpty) {
       final raw = _composingFallbackText;
       _clearComposingLocal();
@@ -427,7 +589,6 @@ class ImeController extends ChangeNotifier {
     bool triggerFeedback = true,
   }) async {
     _triggerFeedbackIfNeeded(triggerFeedback, ImeFeedbackType.function);
-    _pinyinEngine.recordSelection(candidate);
 
     var remaining = candidate.consumedLength < _composingRaw.length
         ? _composingRaw.substring(candidate.consumedLength)
@@ -436,6 +597,8 @@ class ImeController extends ChangeNotifier {
       remaining = remaining.substring(1);
     }
 
+    _learnCandidateSelection(candidate, completesSession: remaining.isEmpty);
+
     await _bridge.commitText(candidate.text);
     if (remaining.isEmpty) {
       _clearComposingLocal();
@@ -443,8 +606,9 @@ class ImeController extends ChangeNotifier {
       _composingRaw = remaining;
       _t9LockedSyllable = null;
       _candidatesExpanded = false;
+      _hostHasComposing = false;
       _updatePinyinState();
-      await _bridge.setComposingText(_composingDisplay);
+      await _syncComposingToHost();
     }
     notifyListeners();
   }
@@ -470,6 +634,7 @@ class ImeController extends ChangeNotifier {
 
   Future<void> toggleLanguage({bool triggerFeedback = true}) async {
     _triggerFeedbackIfNeeded(triggerFeedback, ImeFeedbackType.function);
+    _lastCommittedWord = null;
     if (_composingRaw.isNotEmpty) {
       final raw = _composingRaw.replaceAll("'", '');
       _clearComposingLocal();
@@ -492,7 +657,7 @@ class ImeController extends ChangeNotifier {
     if (_composingRaw.length >= 20) return;
     _composingRaw = '$_composingRaw$digit';
     _updatePinyinState();
-    await _bridge.setComposingText(_composingDisplay);
+    await _syncComposingToHost();
     notifyListeners();
   }
 
@@ -504,7 +669,7 @@ class ImeController extends ChangeNotifier {
     if (_composingRaw.length >= 20) return;
     _composingRaw = "$_composingRaw'";
     _updatePinyinState();
-    await _bridge.setComposingText(_composingDisplay);
+    await _syncComposingToHost();
     notifyListeners();
   }
 
@@ -518,7 +683,7 @@ class ImeController extends ChangeNotifier {
     if (_layout != KeyboardLayout.zhNineKey || _composingRaw.isEmpty) return;
     _t9LockedSyllable = _t9LockedSyllable == syllable ? null : syllable;
     _updatePinyinState();
-    await _bridge.setComposingText(_composingDisplay);
+    await _syncComposingToHost();
     notifyListeners();
   }
 
@@ -526,8 +691,12 @@ class ImeController extends ChangeNotifier {
   Future<void> clearComposing({bool triggerFeedback = true}) async {
     if (_composingRaw.isEmpty) return;
     _triggerFeedbackIfNeeded(triggerFeedback, ImeFeedbackType.delete);
+    _lastCommittedWord = null;
+    final hadHostComposing = _hostHasComposing;
     _clearComposingLocal();
-    await _bridge.commitText('');
+    if (hadHostComposing) {
+      await _bridge.commitText('');
+    }
     notifyListeners();
   }
 
@@ -657,10 +826,14 @@ class ImeController extends ChangeNotifier {
   Future<void> onEmojiSelected(String emoji) async {
     triggerKeyFeedback(ImeFeedbackType.standard);
     await _commitPendingComposingIfNeeded();
-    _recentEmojis.remove(emoji);
-    _recentEmojis.insert(0, emoji);
-    if (_recentEmojis.length > 24) {
-      _recentEmojis.removeRange(24, _recentEmojis.length);
+    _lastCommittedWord = null;
+    if (_canLearnTyping) {
+      _recentEmojis.remove(emoji);
+      _recentEmojis.insert(0, emoji);
+      if (_recentEmojis.length > 24) {
+        _recentEmojis.removeRange(24, _recentEmojis.length);
+      }
+      unawaited(_bridge.recordRecentEmoji(emoji).catchError((_) {}));
     }
     await _bridge.commitText(emoji);
     notifyListeners();
@@ -668,6 +841,7 @@ class ImeController extends ChangeNotifier {
 
   Future<void> moveCursor(int delta, {bool triggerFeedback = true}) async {
     if (_composingRaw.isNotEmpty || delta == 0) return;
+    _lastCommittedWord = null;
     _triggerFeedbackIfNeeded(triggerFeedback, ImeFeedbackType.cursorTick);
     await _bridge.moveCursor(delta);
   }
@@ -678,6 +852,7 @@ class ImeController extends ChangeNotifier {
   }) async {
     _triggerFeedbackIfNeeded(triggerFeedback, ImeFeedbackType.function);
     await _commitPendingComposingIfNeeded();
+    _lastCommittedWord = null;
     await _bridge.contextMenuAction(action);
     notifyListeners();
   }
@@ -735,6 +910,7 @@ class ImeController extends ChangeNotifier {
   Future<void> commitClipboardEntry(String text) async {
     triggerKeyFeedback(ImeFeedbackType.standard);
     await _commitPendingComposingIfNeeded();
+    _lastCommittedWord = null;
     _clipboardPopupOpen = false;
     await _bridge.commitText(text);
     notifyListeners();

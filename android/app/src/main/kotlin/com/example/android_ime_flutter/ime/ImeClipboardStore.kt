@@ -201,7 +201,8 @@ object ImeClipboardStore {
         prefs: android.content.SharedPreferences,
         key: String,
     ): List<Entry> {
-        val raw = prefs.getString(key, null) ?: return emptyList()
+        val stored = prefs.getString(key, null) ?: return emptyList()
+        val raw = ImeSecureCrypto.decrypt(stored) ?: return emptyList()
         return runCatching {
             val arr = JSONArray(raw)
             buildList(arr.length()) {
@@ -232,7 +233,8 @@ object ImeClipboardStore {
         for (entry in entries) {
             arr.put(entry.toJson())
         }
-        prefs.edit().putString(key, arr.toString()).apply()
+        val encrypted = ImeSecureCrypto.encrypt(arr.toString())
+        prefs.edit().putString(key, encrypted).apply()
     }
 
     private fun orderPinnedFirst(entries: List<Entry>): List<Entry> {

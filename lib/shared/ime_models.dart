@@ -55,6 +55,7 @@ class EditorState {
     this.isUri = false,
     this.isMultiline = false,
     this.autoCap = false,
+    this.noPersonalizedLearning = false,
     this.imeAction = ImeActionType.newline,
   });
 
@@ -64,9 +65,11 @@ class EditorState {
   final bool isUri;
   final bool isMultiline;
   final bool autoCap;
+  final bool noPersonalizedLearning;
   final ImeActionType imeAction;
 
   bool get prefersEnglish => isPassword || isEmail || isUri;
+  bool get isPrivateField => isPassword || noPersonalizedLearning;
 
   factory EditorState.fromMap(Map<Object?, Object?>? map) {
     if (map == null) return const EditorState();
@@ -77,6 +80,7 @@ class EditorState {
       isUri: (map['isUri'] as bool?) ?? false,
       isMultiline: (map['isMultiline'] as bool?) ?? false,
       autoCap: (map['autoCap'] as bool?) ?? false,
+      noPersonalizedLearning: (map['noPersonalizedLearning'] as bool?) ?? false,
       imeAction: ImeActionType.fromId(map['imeAction'] as String?),
     );
   }
@@ -91,6 +95,7 @@ class EditorState {
             other.isUri == isUri &&
             other.isMultiline == isMultiline &&
             other.autoCap == autoCap &&
+            other.noPersonalizedLearning == noPersonalizedLearning &&
             other.imeAction == imeAction;
   }
 
@@ -102,6 +107,7 @@ class EditorState {
         isUri,
         isMultiline,
         autoCap,
+        noPersonalizedLearning,
         imeAction,
       );
 }
@@ -261,4 +267,197 @@ class ClipboardSnapshot {
       ],
     );
   }
+}
+
+@immutable
+class TypingMemoryEntry {
+  const TypingMemoryEntry({
+    required this.pinyinKey,
+    required this.text,
+    this.count = 1,
+    this.lastUsed = 0,
+    this.isUserPhrase = false,
+  });
+
+  final String pinyinKey;
+  final String text;
+  final int count;
+  final int lastUsed;
+  final bool isUserPhrase;
+
+  String get id => '$pinyinKey|$text';
+
+  factory TypingMemoryEntry.fromMap(Map<Object?, Object?> map) {
+    return TypingMemoryEntry(
+      pinyinKey: (map['pinyinKey'] as String?) ?? '',
+      text: (map['text'] as String?) ?? '',
+      count: (map['count'] as num?)?.toInt() ?? 1,
+      lastUsed: (map['lastUsed'] as num?)?.toInt() ?? 0,
+      isUserPhrase: (map['isUserPhrase'] as bool?) ?? false,
+    );
+  }
+
+  Map<String, Object> toMap() => {
+        'pinyinKey': pinyinKey,
+        'text': text,
+        'count': count,
+        'lastUsed': lastUsed,
+        'isUserPhrase': isUserPhrase,
+      };
+
+  TypingMemoryEntry copyWith({
+    String? pinyinKey,
+    String? text,
+    int? count,
+    int? lastUsed,
+    bool? isUserPhrase,
+  }) {
+    return TypingMemoryEntry(
+      pinyinKey: pinyinKey ?? this.pinyinKey,
+      text: text ?? this.text,
+      count: count ?? this.count,
+      lastUsed: lastUsed ?? this.lastUsed,
+      isUserPhrase: isUserPhrase ?? this.isUserPhrase,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) {
+    return identical(this, other) ||
+        other is TypingMemoryEntry &&
+            other.pinyinKey == pinyinKey &&
+            other.text == text &&
+            other.count == count &&
+            other.lastUsed == lastUsed &&
+            other.isUserPhrase == isUserPhrase;
+  }
+
+  @override
+  int get hashCode => Object.hash(pinyinKey, text, count, lastUsed, isUserPhrase);
+}
+
+@immutable
+class TypingBigramEntry {
+  const TypingBigramEntry({
+    required this.prevText,
+    required this.nextText,
+    this.count = 1,
+    this.lastUsed = 0,
+  });
+
+  final String prevText;
+  final String nextText;
+  final int count;
+  final int lastUsed;
+
+  String get id => '$prevText|$nextText';
+
+  factory TypingBigramEntry.fromMap(Map<Object?, Object?> map) {
+    return TypingBigramEntry(
+      prevText: (map['prevText'] as String?) ?? '',
+      nextText: (map['nextText'] as String?) ?? '',
+      count: (map['count'] as num?)?.toInt() ?? 1,
+      lastUsed: (map['lastUsed'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  Map<String, Object> toMap() => {
+        'prevText': prevText,
+        'nextText': nextText,
+        'count': count,
+        'lastUsed': lastUsed,
+      };
+
+  TypingBigramEntry copyWith({
+    String? prevText,
+    String? nextText,
+    int? count,
+    int? lastUsed,
+  }) {
+    return TypingBigramEntry(
+      prevText: prevText ?? this.prevText,
+      nextText: nextText ?? this.nextText,
+      count: count ?? this.count,
+      lastUsed: lastUsed ?? this.lastUsed,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) {
+    return identical(this, other) ||
+        other is TypingBigramEntry &&
+            other.prevText == prevText &&
+            other.nextText == nextText &&
+            other.count == count &&
+            other.lastUsed == lastUsed;
+  }
+
+  @override
+  int get hashCode => Object.hash(prevText, nextText, count, lastUsed);
+}
+
+@immutable
+class TypingMemorySnapshot {
+  const TypingMemorySnapshot({
+    this.entries = const [],
+    this.bigrams = const [],
+    this.recentEmojis = const [],
+  });
+
+  final List<TypingMemoryEntry> entries;
+  final List<TypingBigramEntry> bigrams;
+  final List<String> recentEmojis;
+
+  int get userPhraseCount => entries.where((entry) => entry.isUserPhrase).length;
+
+  int get totalSelectionCount =>
+      entries.fold<int>(0, (sum, entry) => sum + entry.count);
+
+  bool get isEmpty =>
+      entries.isEmpty && bigrams.isEmpty && recentEmojis.isEmpty;
+
+  factory TypingMemorySnapshot.fromMap(Map<Object?, Object?>? map) {
+    if (map == null) return const TypingMemorySnapshot();
+    final rawEntries = map['entries'] as List<Object?>? ?? const [];
+    final rawBigrams = map['bigrams'] as List<Object?>? ?? const [];
+    final rawEmojis = map['recentEmojis'] as List<Object?>? ?? const [];
+    return TypingMemorySnapshot(
+      entries: [
+        for (final item in rawEntries)
+          if (item is Map<Object?, Object?>)
+            TypingMemoryEntry.fromMap(item),
+      ].where((e) => e.pinyinKey.isNotEmpty && e.text.isNotEmpty).toList(),
+      bigrams: [
+        for (final item in rawBigrams)
+          if (item is Map<Object?, Object?>)
+            TypingBigramEntry.fromMap(item),
+      ].where((b) => b.prevText.isNotEmpty && b.nextText.isNotEmpty).toList(),
+      recentEmojis: [
+        for (final item in rawEmojis)
+          if (item is String && item.isNotEmpty) item,
+      ],
+    );
+  }
+
+  Map<String, Object> toMap() => {
+        'entries': [for (final entry in entries) entry.toMap()],
+        'bigrams': [for (final bigram in bigrams) bigram.toMap()],
+        'recentEmojis': recentEmojis,
+      };
+
+  @override
+  bool operator ==(Object other) {
+    return identical(this, other) ||
+        other is TypingMemorySnapshot &&
+            listEquals(other.entries, entries) &&
+            listEquals(other.bigrams, bigrams) &&
+            listEquals(other.recentEmojis, recentEmojis);
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        Object.hashAll(entries),
+        Object.hashAll(bigrams),
+        Object.hashAll(recentEmojis),
+      );
 }

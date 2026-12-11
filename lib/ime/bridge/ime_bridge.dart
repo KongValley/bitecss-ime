@@ -13,6 +13,9 @@ typedef StartInputViewCallback = void Function(
 typedef ConfigChangedCallback = void Function(bool isDarkTheme, bool isLandscape);
 typedef SettingsChangedCallback = void Function(ImeSettings settings);
 typedef ClipboardUpdatedCallback = void Function(ClipboardSnapshot snapshot);
+typedef TypingMemoryUpdatedCallback = void Function(
+  TypingMemorySnapshot snapshot,
+);
 
 abstract class ImeBridge {
   void setHandlers({
@@ -23,6 +26,7 @@ abstract class ImeBridge {
     SettingsChangedCallback? onSettingsChanged,
     ConfigChangedCallback? onConfigChanged,
     ClipboardUpdatedCallback? onClipboardUpdated,
+    TypingMemoryUpdatedCallback? onTypingMemoryUpdated,
   });
 
   Future<void> commitText(String text, {int newCursorPosition = 1});
@@ -48,6 +52,20 @@ abstract class ImeBridge {
   Future<ClipboardSnapshot> addPhrase(String text);
   Future<ClipboardSnapshot> deletePhrase(String id);
   Future<ClipboardSnapshot> togglePinPhrase(String id);
+  Future<TypingMemorySnapshot> getTypingMemory();
+  Future<void> recordTypingSelection({
+    required String pinyinKey,
+    required String text,
+    bool isUserPhrase = false,
+    String? previousText,
+    int? timestampMs,
+  });
+  Future<void> recordRecentEmoji(String emoji);
+  Future<TypingMemorySnapshot> deleteTypingMemoryEntry({
+    required String pinyinKey,
+    required String text,
+  });
+  Future<TypingMemorySnapshot> clearTypingMemory();
   Future<void> openSettings();
 }
 
@@ -67,6 +85,7 @@ class MethodChannelImeBridge implements ImeBridge {
   SettingsChangedCallback? _onSettingsChanged;
   ConfigChangedCallback? _onConfigChanged;
   ClipboardUpdatedCallback? _onClipboardUpdated;
+  TypingMemoryUpdatedCallback? _onTypingMemoryUpdated;
 
   @override
   void setHandlers({
@@ -77,6 +96,7 @@ class MethodChannelImeBridge implements ImeBridge {
     SettingsChangedCallback? onSettingsChanged,
     ConfigChangedCallback? onConfigChanged,
     ClipboardUpdatedCallback? onClipboardUpdated,
+    TypingMemoryUpdatedCallback? onTypingMemoryUpdated,
   }) {
     _onStartInput = onStartInput;
     _onStartInputView = onStartInputView;
@@ -85,6 +105,7 @@ class MethodChannelImeBridge implements ImeBridge {
     _onSettingsChanged = onSettingsChanged;
     _onConfigChanged = onConfigChanged;
     _onClipboardUpdated = onClipboardUpdated;
+    _onTypingMemoryUpdated = onTypingMemoryUpdated;
   }
 
   Future<Object?> _handleMethodCall(MethodCall call) async {
@@ -115,6 +136,8 @@ class MethodChannelImeBridge implements ImeBridge {
         _onConfigChanged?.call(isDark, isLandscape);
       case 'onClipboardUpdated':
         _onClipboardUpdated?.call(ClipboardSnapshot.fromMap(args));
+      case 'onTypingMemoryUpdated':
+        _onTypingMemoryUpdated?.call(TypingMemorySnapshot.fromMap(args));
     }
     return null;
   }
@@ -278,6 +301,57 @@ class MethodChannelImeBridge implements ImeBridge {
       {'id': id},
     );
     return ClipboardSnapshot.fromMap(map);
+  }
+
+  @override
+  Future<TypingMemorySnapshot> getTypingMemory() async {
+    final map =
+        await _channel.invokeMapMethod<Object?, Object?>('getTypingMemory');
+    return TypingMemorySnapshot.fromMap(map);
+  }
+
+  @override
+  Future<void> recordTypingSelection({
+    required String pinyinKey,
+    required String text,
+    bool isUserPhrase = false,
+    String? previousText,
+    int? timestampMs,
+  }) {
+    return _channel.invokeMethod<void>('recordTypingSelection', {
+      'pinyinKey': pinyinKey,
+      'text': text,
+      'isUserPhrase': isUserPhrase,
+      'previousText': ?previousText,
+      'timestampMs': ?timestampMs,
+    });
+  }
+
+  @override
+  Future<void> recordRecentEmoji(String emoji) {
+    return _channel.invokeMethod<void>('recordRecentEmoji', {'emoji': emoji});
+  }
+
+  @override
+  Future<TypingMemorySnapshot> deleteTypingMemoryEntry({
+    required String pinyinKey,
+    required String text,
+  }) async {
+    final map = await _channel.invokeMapMethod<Object?, Object?>(
+      'deleteTypingMemoryEntry',
+      {
+        'pinyinKey': pinyinKey,
+        'text': text,
+      },
+    );
+    return TypingMemorySnapshot.fromMap(map);
+  }
+
+  @override
+  Future<TypingMemorySnapshot> clearTypingMemory() async {
+    final map =
+        await _channel.invokeMapMethod<Object?, Object?>('clearTypingMemory');
+    return TypingMemorySnapshot.fromMap(map);
   }
 
   @override
