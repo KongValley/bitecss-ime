@@ -47,8 +47,9 @@ class _WidgetFakeBridge implements ImeBridge {
   }
 
   @override
-  Future<void> commitText(String text, {int newCursorPosition = 1}) async {
+  Future<bool> commitText(String text, {int newCursorPosition = 1}) async {
     committedTexts.add(text);
+    return true;
   }
 
   @override
@@ -135,7 +136,7 @@ class _WidgetFakeBridge implements ImeBridge {
 
   @override
   Future<ClipboardSnapshot> clearClipboardHistory() async {
-    storedClips = [];
+    storedClips = storedClips.where((item) => item.pinned).toList();
     return _snapshot();
   }
 
@@ -200,6 +201,62 @@ class _WidgetFakeBridge implements ImeBridge {
 }
 
 void main() {
+  testWidgets('portrait keyboard supports digit row, swipe, and full width reset', (tester) async {
+    tester.view.physicalSize = const Size(320, 660);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final bridge = _WidgetFakeBridge();
+    final controller = ImeController(bridge: bridge);
+    addTearDown(controller.dispose);
+    bridge._onStartInputView!(
+      const EditorState(),
+      const ImeSettings(handMode: ImeHandMode.right, numberRow: true),
+      false, false,
+    );
+    await tester.pumpWidget(MaterialApp(
+      home: Align(alignment: Alignment.bottomCenter, child: KeyboardShell(controller: controller)),
+    ));
+    await tester.tap(find.byKey(const ValueKey('digit_5')));
+    await tester.pump();
+    await tester.drag(find.text('q'), const Offset(0, -35));
+    await tester.pumpAndSettle();
+    expect(bridge.committedTexts, ['5', '1']);
+    expect(controller.composingRaw, isEmpty);
+    await controller.toggleLayoutMode();
+    await tester.pumpAndSettle();
+    expect(find.text('ABC'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('hand_expand')));
+    await tester.pumpAndSettle();
+    expect(controller.settings.handMode, ImeHandMode.full);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('long press forgets only personal ranking', (tester) async {
+    final bridge = _WidgetFakeBridge();
+    final controller = ImeController(bridge: bridge);
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(MaterialApp(
+      home: Align(alignment: Alignment.bottomCenter, child: KeyboardShell(controller: controller)),
+    ));
+    for (final letter in 'shi'.split('')) {
+      await controller.onCharacterKey(letter);
+    }
+    await controller.selectCandidate(controller.candidates.firstWhere((item) => item.text == '事'));
+    for (final letter in 'shi'.split('')) {
+      await controller.onCharacterKey(letter);
+    }
+    await tester.pumpAndSettle();
+    expect(controller.candidates.first.text, '事');
+    await tester.longPress(find.text('事'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('forget_confirm')));
+    await tester.pumpAndSettle();
+    expect(controller.composingRaw, 'shi');
+    expect(controller.candidates.first.text, '是');
+    expect(controller.candidates.any((item) => item.text == '事'), isTrue);
+    expect(bridge.committedTexts, ['事']);
+  });
+
   testWidgets('KeyboardShell types Pinyin, selects candidate, and switches panels', (tester) async {
     final bridge = _WidgetFakeBridge();
     final controller = ImeController(bridge: bridge);

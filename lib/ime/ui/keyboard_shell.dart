@@ -122,7 +122,7 @@ class _KeyboardShellState extends State<KeyboardShell> {
                       child: controller.candidatesExpanded &&
                               controller.isComposing
                           ? ExpandedCandidateGrid(controller: controller)
-                          : _buildBody(controller, theme),
+                          : _buildTypingArea(controller, theme),
                     ),
                     if (showBottomClipboard)
                       _BottomClipboardBar(
@@ -158,6 +158,68 @@ class _KeyboardShellState extends State<KeyboardShell> {
         );
       },
     );
+  }
+
+  Widget _buildTypingArea(ImeController controller, ImeKeyboardTheme theme) {
+    final board = _buildBody(controller, theme);
+    if (controller.isLandscape ||
+        !const {
+          KeyboardLayout.zhQwerty,
+          KeyboardLayout.zhNineKey,
+          KeyboardLayout.enQwerty,
+        }.contains(controller.layout)) {
+      return board;
+    }
+    final settings = controller.settings;
+    final keys = settings.numberRow
+        ? Column(
+            children: [
+              SizedBox(
+                height: 42,
+                child: Row(
+                  children: [
+                    for (final digit in '1234567890'.split(''))
+                      Expanded(
+                        child: buildImeKey(
+                          key: ValueKey('digit_$digit'),
+                          theme: theme,
+                          kind: ImeKeyKind.function,
+                          animateFeedback: settings.keyAnimationEnabled,
+                          margin: const EdgeInsets.symmetric(horizontal: 1.5, vertical: 3),
+                          onTap: () => controller.onDirectTextKey(digit),
+                          child: Text(digit),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              Expanded(child: board),
+            ],
+          )
+        : board;
+    if (settings.handMode == ImeHandMode.full) return keys;
+    final left = settings.handMode == ImeHandMode.left;
+    return LayoutBuilder(builder: (context, constraints) {
+      final gutter = (constraints.maxWidth * 0.16)
+          .clamp(0.0, (constraints.maxWidth - 276).clamp(0.0, 96.0));
+      if (gutter < 36) return keys;
+      return Row(
+        textDirection: left ? TextDirection.ltr : TextDirection.rtl,
+        children: [
+          Expanded(child: keys),
+          SizedBox(
+            width: gutter.toDouble(),
+            child: IconButton(
+              key: const ValueKey('hand_expand'),
+              tooltip: '恢复全宽键盘',
+              color: theme.secondaryFg,
+              onPressed: controller.restoreFullWidth,
+              icon: Icon(left ? Icons.chevron_right : Icons.chevron_left),
+            ),
+          ),
+        ],
+      );
+    });
   }
 
   Widget _buildBody(ImeController controller, ImeKeyboardTheme theme) {
@@ -928,6 +990,9 @@ class _QwertyBoard extends StatelessWidget {
           ? null
           : () => controller.triggerKeyFeedback(ImeFeedbackType.longPress),
       onTap: () => controller.onCharacterKey(lower, triggerFeedback: false),
+      onSwipeUp: hint == null
+          ? null
+          : () => controller.onDirectTextKey(hint, triggerFeedback: false),
       onLongPress: hint == null
           ? null
           : () => controller.onDirectTextKey(hint, triggerFeedback: false),

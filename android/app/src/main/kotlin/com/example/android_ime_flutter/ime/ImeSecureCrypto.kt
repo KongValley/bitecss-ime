@@ -25,6 +25,8 @@ object ImeSecureCrypto {
     private val lock = Any()
 
     private val secretPatterns = listOf(
+        Regex("^\\s*[0-9]{4,8}\\s*$"),
+        Regex("(?i)(验证码|动态码|校验码|一次性密码|verification code|one.time password|\\bOTP\\b)"),
         Regex("-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"),
         Regex("\\b(?:sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16})\\b"),
         Regex("\\beyJ[A-Za-z0-9_-]{10,}\\.eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\b"),
@@ -36,10 +38,9 @@ object ImeSecureCrypto {
         return secretPatterns.any { it.containsMatchIn(text) }
     }
 
-    fun encrypt(plaintext: String): String {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return plaintext
-        return runCatching {
-            val key = getOrCreateKey() ?: return plaintext
+    fun encrypt(plaintext: String): String =
+        runCatching {
+            val key = checkNotNull(getOrCreateKey())
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.ENCRYPT_MODE, key)
             val iv = cipher.iv
@@ -49,27 +50,25 @@ object ImeSecureCrypto {
             System.arraycopy(iv, 0, combined, 1, iv.size)
             System.arraycopy(cipherBytes, 0, combined, 1 + iv.size, cipherBytes.size)
             PREFIX + Base64.encodeToString(combined, Base64.NO_WRAP)
-        }.getOrDefault(plaintext)
-    }
+        }.getOrElse { throw IllegalStateException("Local encryption unavailable", it) }
 
-    fun decrypt(stored: String): String? {
+    fun decrypt(stored: String): String {
         if (!stored.startsWith(PREFIX)) {
             // Legacy plaintext JSON — transparently readable and re-encrypted on next write.
             return stored
         }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return null
         return runCatching {
-            val key = getOrCreateKey() ?: return null
+            val key = checkNotNull(getOrCreateKey())
             val combined = Base64.decode(stored.substring(PREFIX.length), Base64.NO_WRAP)
-            if (combined.size < 2) return null
+            require(combined.size >= 2)
             val ivLen = combined[0].toInt() and 0xFF
-            if (ivLen < 12 || combined.size <= 1 + ivLen) return null
+            require(ivLen >= 12 && combined.size > 1 + ivLen)
             val iv = combined.copyOfRange(1, 1 + ivLen)
             val cipherBytes = combined.copyOfRange(1 + ivLen, combined.size)
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
             String(cipher.doFinal(cipherBytes), Charsets.UTF_8)
-        }.getOrNull()
+        }.getOrElse { throw IllegalStateException("Local decryption unavailable", it) }
     }
 
     private fun getOrCreateKey(): SecretKey? {

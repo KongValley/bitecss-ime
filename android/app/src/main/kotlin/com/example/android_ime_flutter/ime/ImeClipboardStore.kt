@@ -46,6 +46,7 @@ object ImeClipboardStore {
     }
 
     private val lock = Any()
+    private val cache = mutableMapOf<String, Pair<String, List<Entry>>>()
     private val listeners = CopyOnWriteArraySet<Listener>()
 
     fun addListener(listener: Listener) {
@@ -59,7 +60,7 @@ object ImeClipboardStore {
     fun loadSnapshot(context: Context): Map<String, Any> = synchronized(lock) {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         ensureDefaultPhrasesLocked(prefs)
-        val clips = readEntriesLocked(prefs, KEY_CLIPS)
+        val clips = readClipsLocked(context, prefs)
         val phrases = readEntriesLocked(prefs, KEY_PHRASES)
         buildSnapshotMap(clips, phrases)
     }
@@ -69,8 +70,9 @@ object ImeClipboardStore {
         val snapshot = synchronized(lock) {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             ensureDefaultPhrasesLocked(prefs)
-            val current = readEntriesLocked(prefs, KEY_CLIPS).toMutableList()
+            val current = readClipsLocked(context, prefs).toMutableList()
             val existingIndex = current.indexOfFirst { it.text == text }
+            if (existingIndex == 0) return loadSnapshot(context)
             val wasPinned = if (existingIndex >= 0) current.removeAt(existingIndex).pinned else false
             val entry = Entry(
                 id = UUID.randomUUID().toString(),
@@ -92,7 +94,7 @@ object ImeClipboardStore {
         val snapshot = synchronized(lock) {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             ensureDefaultPhrasesLocked(prefs)
-            val updated = readEntriesLocked(prefs, KEY_CLIPS).filterNot { it.id == id }
+            val updated = readClipsLocked(context, prefs).filterNot { it.id == id }
             writeEntriesLocked(prefs, KEY_CLIPS, updated)
             buildSnapshotMap(updated, readEntriesLocked(prefs, KEY_PHRASES))
         }
@@ -104,7 +106,7 @@ object ImeClipboardStore {
         val snapshot = synchronized(lock) {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             ensureDefaultPhrasesLocked(prefs)
-            val current = readEntriesLocked(prefs, KEY_CLIPS).map {
+            val current = readClipsLocked(context, prefs).map {
                 if (it.id == id) it.copy(pinned = !it.pinned) else it
             }
             val ordered = orderPinnedFirst(current)
@@ -119,9 +121,8 @@ object ImeClipboardStore {
         val snapshot = synchronized(lock) {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             ensureDefaultPhrasesLocked(prefs)
-            val current = readEntriesLocked(prefs, KEY_CLIPS)
-            val hasUnpinned = current.any { !it.pinned }
-            val remaining = if (hasUnpinned) current.filter { it.pinned } else emptyList()
+            val current = readClipsLocked(context, prefs)
+            val remaining = current.filter { it.pinned }
             writeEntriesLocked(prefs, KEY_CLIPS, remaining)
             buildSnapshotMap(remaining, readEntriesLocked(prefs, KEY_PHRASES))
         }
@@ -149,7 +150,7 @@ object ImeClipboardStore {
             )
             val ordered = orderPinnedFirst(current)
             writeEntriesLocked(prefs, KEY_PHRASES, ordered)
-            buildSnapshotMap(readEntriesLocked(prefs, KEY_CLIPS), ordered)
+            buildSnapshotMap(readClipsLocked(context, prefs), ordered)
         }
         notifyListeners(snapshot)
         return snapshot
@@ -161,7 +162,7 @@ object ImeClipboardStore {
             ensureDefaultPhrasesLocked(prefs)
             val updated = readEntriesLocked(prefs, KEY_PHRASES).filterNot { it.id == id }
             writeEntriesLocked(prefs, KEY_PHRASES, updated)
-            buildSnapshotMap(readEntriesLocked(prefs, KEY_CLIPS), updated)
+            buildSnapshotMap(readClipsLocked(context, prefs), updated)
         }
         notifyListeners(snapshot)
         return snapshot
@@ -176,14 +177,14 @@ object ImeClipboardStore {
             }
             val ordered = orderPinnedFirst(current)
             writeEntriesLocked(prefs, KEY_PHRASES, ordered)
-            buildSnapshotMap(readEntriesLocked(prefs, KEY_CLIPS), ordered)
+            buildSnapshotMap(readClipsLocked(context, prefs), ordered)
         }
         notifyListeners(snapshot)
         return snapshot
     }
 
     private fun ensureDefaultPhrasesLocked(prefs: android.content.SharedPreferences) {
-        if (prefs.getBoolean(KEY_PHRASES_INITIALIZED, false)) return
+        if (prefs.contains(KEY_PHRASES) || prefs.getBoolean(KEY_PHRASES_INITIALIZED, false)) return
         val now = System.currentTimeMillis()
         val seeded = DEFAULT_PHRASES.mapIndexed { index, phrase ->
             Entry(
@@ -197,20 +198,33 @@ object ImeClipboardStore {
         prefs.edit().putBoolean(KEY_PHRASES_INITIALIZED, true).apply()
     }
 
+    private fun readClipsLocked(
+        context: Context,
+        prefs: android.content.SharedPreferences,
+    ): List<Entry> {
+        val entries = readEntriesLocked(prefs, KEY_CLIPS)
+        if (ImeSettingsStore.load(context)["expireClipboard"] != true) return entries
+        val cutoff = System.currentTimeMillis() - 86_400_000L
+        val retained = entries.filter { it.pinned || it.timestamp > cutoff }
+        if (retained.size != entries.size) writeEntriesLocked(prefs, KEY_CLIPS, retained)
+        return retained
+    }
+
     private fun readEntriesLocked(
         prefs: android.content.SharedPreferences,
         key: String,
     ): List<Entry> {
         val stored = prefs.getString(key, null) ?: return emptyList()
-        val raw = ImeSecureCrypto.decrypt(stored) ?: return emptyList()
+        cache[key]?.let { if (it.first == stored) return it.second }
+        val raw = ImeSecureCrypto.decrypt(stored)
         return runCatching {
             val arr = JSONArray(raw)
             buildList(arr.length()) {
                 for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    val id = obj.optString("id")
-                    val text = obj.optString("text")
-                    if (id.isEmpty() || text.isEmpty()) continue
+                    val obj = arr.getJSONObject(i)
+                    val id = obj.getString("id")
+                    val text = obj.getString("text")
+                    require(id.isNotEmpty() && text.isNotEmpty())
                     add(
                         Entry(
                             id = id,
@@ -221,7 +235,8 @@ object ImeClipboardStore {
                     )
                 }
             }
-        }.getOrDefault(emptyList())
+        }.getOrElse { throw IllegalStateException("Clipboard data unavailable") }
+            .also { cache[key] = stored to it }
     }
 
     private fun writeEntriesLocked(
@@ -234,7 +249,8 @@ object ImeClipboardStore {
             arr.put(entry.toJson())
         }
         val encrypted = ImeSecureCrypto.encrypt(arr.toString())
-        prefs.edit().putString(key, encrypted).apply()
+        check(prefs.edit().putString(key, encrypted).commit())
+        cache[key] = encrypted to entries
     }
 
     private fun orderPinnedFirst(entries: List<Entry>): List<Entry> {

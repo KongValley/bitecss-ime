@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -359,6 +360,8 @@ class _CompanionHomePageState extends State<CompanionHomePage>
   ClipboardSnapshot _clipboard = const ClipboardSnapshot();
   TypingMemorySnapshot _typingMemory = const TypingMemorySnapshot();
   bool _loading = true;
+  bool _clipboardUnavailable = false;
+  bool _memoryUnavailable = false;
   bool _showHistory = false;
   bool _showUserPhrasesOnly = false;
 
@@ -408,27 +411,13 @@ class _CompanionHomePageState extends State<CompanionHomePage>
         _loading = true;
       });
     }
-    try {
-      final results = await Future.wait([
-        widget.bridge.getImeStatus(),
-        widget.bridge.getSettings(),
-        widget.bridge.getClipboardData(),
-        widget.bridge.getTypingMemory(),
-      ]);
-      if (!mounted) return;
-      setState(() {
-        _status = results[0] as ImeStatus;
-        _settings = results[1] as ImeSettings;
-        _clipboard = results[2] as ClipboardSnapshot;
-        _typingMemory = results[3] as TypingMemorySnapshot;
-        _loading = false;
-      });
-    } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _loading = false;
-      });
-    }
+    await Future.wait([
+      _refreshStatus(),
+      _refreshSettings(),
+      _refreshClipboard(),
+      _refreshTypingMemory(),
+    ]);
+    if (mounted) setState(() => _loading = false);
   }
 
   Future<void> _refreshStatus() async {
@@ -460,10 +449,11 @@ class _CompanionHomePageState extends State<CompanionHomePage>
       final data = await widget.bridge.getClipboardData();
       if (!mounted) return;
       setState(() {
+        _clipboardUnavailable = false;
         _clipboard = data;
       });
     } catch (_) {
-      // Ignore outside Android.
+      if (mounted) setState(() => _clipboardUnavailable = true);
     }
   }
 
@@ -471,11 +461,9 @@ class _CompanionHomePageState extends State<CompanionHomePage>
     try {
       final data = await widget.bridge.getTypingMemory();
       if (!mounted) return;
-      setState(() {
-        _typingMemory = data;
-      });
+      _onTypingMemoryUpdated(data);
     } catch (_) {
-      // Ignore outside Android.
+      if (mounted) setState(() => _memoryUnavailable = true);
     }
   }
 
@@ -486,51 +474,63 @@ class _CompanionHomePageState extends State<CompanionHomePage>
     try {
       final next = await action();
       if (!mounted) return;
-      setState(() {
-        _typingMemory = next;
-      });
+      _onTypingMemoryUpdated(next);
       if (snackMessage != null) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(snackMessage)),
         );
       }
     } catch (_) {
-      // Ignore outside Android.
+      _showStorageError();
     }
+  }
+
+  void _showStorageError() {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('本地数据暂时不可用，请稍后重试')),
+    );
   }
 
   void _onTypingMemoryUpdated(TypingMemorySnapshot next) {
     if (!mounted) return;
     setState(() {
+      _memoryUnavailable = false;
       _typingMemory = next;
     });
   }
 
-  Future<void> _mutateClipboard(
+  Future<bool> _mutateClipboard(
     Future<ClipboardSnapshot> Function() action,
   ) async {
     try {
       final next = await action();
-      if (!mounted) return;
+      if (!mounted) return false;
       setState(() {
+        _clipboardUnavailable = false;
         _clipboard = next;
       });
+      return true;
     } catch (_) {
-      // Ignore outside Android.
+      _showStorageError();
+      return false;
     }
   }
 
   Future<void> _addPhraseFromInput() async {
     final text = _phraseInputController.text.trim();
     if (text.isEmpty) return;
-    _phraseInputController.clear();
-    await _mutateClipboard(() => widget.bridge.addPhrase(text));
+    final saved = await _mutateClipboard(() => widget.bridge.addPhrase(text));
+    if (mounted && saved && _phraseInputController.text.trim() == text) {
+      _phraseInputController.clear();
+    }
   }
 
   Future<void> _updateSettings(
     ImeSettings next, {
     ImeFeedbackType? previewType,
   }) async {
+    final previous = _settings;
     setState(() {
       _settings = next;
     });
@@ -540,11 +540,15 @@ class _CompanionHomePageState extends State<CompanionHomePage>
       setState(() {
         _settings = saved;
       });
+      if (saved.expireClipboard && saved.expireClipboard != previous.expireClipboard) {
+        await _refreshClipboard();
+      }
       if (previewType != null) {
         unawaited(widget.bridge.previewFeedback(previewType));
       }
     } catch (_) {
-      // Ignore outside Android.
+      if (mounted) setState(() => _settings = previous);
+      _showStorageError();
     }
   }
 
@@ -837,6 +841,47 @@ class _CompanionHomePageState extends State<CompanionHomePage>
               _settings.copyWith(heightMode: mode),
             ),
           ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              const _FieldLabel('竖屏微调'),
+              Expanded(
+                child: Slider(
+                  key: const ValueKey('height_offset'),
+                  min: -24,
+                  max: 36,
+                  divisions: 10,
+                  value: _settings.heightOffset.toDouble(),
+                  onChanged: (value) => setState(() {
+                    _settings = _settings.copyWith(heightOffset: value.round());
+                  }),
+                  onChangeEnd: (value) => _updateSettings(
+                    _settings.copyWith(heightOffset: value.round()),
+                  ),
+                ),
+              ),
+              Text('${_settings.heightOffset > 0 ? '+' : ''}${_settings.heightOffset} dp'),
+            ],
+          ),
+          const SizedBox(height: 12),
+          const _FieldLabel('竖屏单手模式'),
+          const SizedBox(height: 8),
+          _ImeSegmented<ImeHandMode>(
+            name: 'hand',
+            values: ImeHandMode.values,
+            selected: _settings.handMode,
+            labelOf: (mode) => mode.label,
+            keyOf: (mode) => mode.name,
+            onChanged: (mode) => _updateSettings(_settings.copyWith(handMode: mode)),
+          ),
+          const SizedBox(height: 12),
+          _SwitchRow(
+            name: 'number_row',
+            title: '独立数字行',
+            subtitle: '竖屏时显示数字行。26 键首行上滑也可输入数字',
+            value: _settings.numberRow,
+            onChanged: (value) => _updateSettings(_settings.copyWith(numberRow: value)),
+          ),
           const SizedBox(height: 16),
           const _FieldLabel('默认输入模式'),
           const SizedBox(height: 8),
@@ -859,7 +904,7 @@ class _CompanionHomePageState extends State<CompanionHomePage>
     return _Section(
       key: const ValueKey('section_privacy_guard'),
       title: '隐私与防窃取防护',
-      caption: '应用无网络权限、禁用云备份，本地词频与剪贴板使用 Android Keystore AES-256 加密存储；密码框与无痕框自动停用学习与预览。',
+      caption: '拼音在本机处理，发布版不申请网络权限。词频和剪贴板通过 Android Keystore 加密保存。密码框和无痕模式会暂停学习与按键预览。',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -868,8 +913,8 @@ class _CompanionHomePageState extends State<CompanionHomePage>
             runSpacing: 6,
             children: [
               _SecurityPill(
-                icon: Icons.wifi_off_rounded,
-                label: '零网络权限',
+                icon: kReleaseMode ? Icons.wifi_off_rounded : Icons.build_outlined,
+                label: kReleaseMode ? '零网络权限' : '调试用网络权限',
                 palette: palette,
               ),
               _SecurityPill(
@@ -924,7 +969,7 @@ class _CompanionHomePageState extends State<CompanionHomePage>
           _SwitchRow(
             name: 'incognito',
             title: '全局无痕输入模式',
-            subtitle: '暂停词频学习、剪贴板自动记录与按键放大预览气泡',
+            subtitle: '暂停学习和剪贴板记录，隐藏个人候选、最近表情和按键预览',
             value: _settings.incognitoMode,
             onChanged: (value) => _updateSettings(
               _settings.copyWith(incognitoMode: value),
@@ -946,7 +991,7 @@ class _CompanionHomePageState extends State<CompanionHomePage>
     return _Section(
       key: const ValueKey('section_typing_memory'),
       title: '打字偏好记忆',
-      caption: '偏好数据仅保存在本机，密码输入框不会记录。关闭后暂停学习并恢复默认排序。',
+      caption: '偏好仅保存在本机。长按已学习的候选词可以删除记忆，内置词仍可使用。',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1003,7 +1048,12 @@ class _CompanionHomePageState extends State<CompanionHomePage>
             },
           ),
           const SizedBox(height: 10),
-          if (visibleEntries.isEmpty)
+          if (_memoryUnavailable)
+            TextButton(
+              onPressed: _refreshTypingMemory,
+              child: const Text('无法读取打字记忆，点按重试'),
+            )
+          else if (visibleEntries.isEmpty)
             _EmptyHint(
               _showUserPhrasesOnly
                   ? '还没有自造词，连续选字组成新词后会自动记住'
@@ -1022,7 +1072,7 @@ class _CompanionHomePageState extends State<CompanionHomePage>
                   ),
                 ),
               ),
-          if (!_typingMemory.isEmpty)
+          if (!_memoryUnavailable && !_typingMemory.isEmpty)
             Align(
               alignment: Alignment.centerRight,
               child: TextButton.icon(
@@ -1122,11 +1172,19 @@ class _CompanionHomePageState extends State<CompanionHomePage>
           _SwitchRow(
             name: 'clipboard',
             title: '自动记录剪贴板历史',
-            subtitle: '复制文字后可在键盘的剪贴板中查看',
+            subtitle: '仅记录新复制的文本，跳过疑似验证码、密钥和超长内容',
             value: _settings.clipboardEnabled,
             onChanged: (value) => _updateSettings(
               _settings.copyWith(clipboardEnabled: value),
             ),
+          ),
+          const _Hairline(),
+          _SwitchRow(
+            name: 'expire_clipboard',
+            title: '自动清理剪贴板',
+            subtitle: '开启后，读取时删除超过 24 小时的未置顶记录，保留常用语',
+            value: _settings.expireClipboard,
+            onChanged: (value) => _updateSettings(_settings.copyWith(expireClipboard: value)),
           ),
           const _Hairline(),
           _SwitchRow(
@@ -1174,7 +1232,12 @@ class _CompanionHomePageState extends State<CompanionHomePage>
             },
           ),
           const SizedBox(height: 10),
-          if (_showHistory) ...[
+          if (_clipboardUnavailable)
+            TextButton(
+              onPressed: _refreshClipboard,
+              child: const Text('无法读取剪贴板和常用语，点按重试'),
+            )
+          else if (_showHistory) ...[
             if (clips.isEmpty)
               const _EmptyHint('暂无剪贴板记录')
             else ...[
@@ -1199,11 +1262,13 @@ class _CompanionHomePageState extends State<CompanionHomePage>
               Align(
                 alignment: Alignment.centerRight,
                 child: TextButton.icon(
-                  onPressed: () => _mutateClipboard(
-                    widget.bridge.clearClipboardHistory,
-                  ),
+                  onPressed: clips.any((clip) => !clip.pinned)
+                      ? () => _mutateClipboard(widget.bridge.clearClipboardHistory)
+                      : null,
                   icon: const Icon(Icons.delete_outline_rounded, size: 18),
-                  label: const Text('清除历史'),
+                  label: Text(clips.any((clip) => clip.pinned)
+                      ? '清除未置顶记录'
+                      : '清除历史'),
                 ),
               ),
             ],

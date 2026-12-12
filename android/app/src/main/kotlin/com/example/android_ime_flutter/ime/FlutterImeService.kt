@@ -35,6 +35,11 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
     companion object {
         private const val CHANNEL_NAME = "android_ime_flutter/ime"
         private const val DART_ENTRYPOINT = "imeMain"
+        private val editorActions = setOf(
+            "commitText", "setComposingText", "finishComposingText", "deleteSurroundingText",
+            "performEnterAction", "moveCursor", "contextMenuAction", "recordTypingSelection",
+            "recordRecentEmoji",
+        )
     }
 
     private var flutterEngine: FlutterEngine? = null
@@ -43,6 +48,7 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
     private var imeFlutterView: ImeFlutterView? = null
 
     private var hasComposingText = false
+    private var sessionId = 0L
     private var lastSelfEditUptimeMs = 0L
     private var currentEditorInfo: EditorInfo? = null
     private var keyboardHeightPx = 0
@@ -103,7 +109,6 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
         clipboardManager = (getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager)?.also {
             it.addPrimaryClipChangedListener(primaryClipChangedListener)
         }
-        capturePrimaryClip()
         cachedSettings = ImeSettingsStore.load(this)
         updateKeyboardHeightFromSettings(cachedSettings)
     }
@@ -212,6 +217,7 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
+        sessionId++
         hasComposingText = false
         currentEditorInfo = attribute
         methodChannel?.invokeMethod("onStartInput", buildEditorPayload(attribute))
@@ -219,19 +225,18 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        sessionId++
         currentEditorInfo = info
         val settings = ImeSettingsStore.load(this)
         cachedSettings = settings
         updateKeyboardHeightFromSettings(settings)
         applyPrivacyProtections(settings)
-        capturePrimaryClip()
         flutterEngine?.lifecycleChannel?.appIsResumed()
 
         val payload = buildEditorPayload(info).toMutableMap()
         payload["settings"] = settings
         payload["isDarkTheme"] = isSystemDarkTheme()
         payload["isLandscape"] = isLandscapeMode()
-        payload["clipboard"] = ImeClipboardStore.loadSnapshot(this)
         methodChannel?.invokeMethod("onStartInputView", payload)
     }
 
@@ -243,6 +248,7 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        sessionId++
         if (hasComposingText) {
             currentInputConnection?.finishComposingText()
             hasComposingText = false
@@ -251,6 +257,12 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
         flutterEngine?.lifecycleChannel?.appIsInactive()
         flutterEngine?.lifecycleChannel?.appIsPaused()
         super.onFinishInputView(finishingInput)
+    }
+
+    override fun onFinishInput() {
+        sessionId++
+        currentEditorInfo = null
+        super.onFinishInput()
     }
 
     override fun onWindowHidden() {
@@ -325,22 +337,36 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        if (call.method in editorActions &&
+            (currentEditorInfo == null || call.argument<Number>("sessionId")?.toLong() != sessionId)
+        ) {
+            result.success(false)
+            return
+        }
+        if (call.method == "recordTypingSelection" || call.method == "recordRecentEmoji") {
+            if (isCurrentEditorPrivate() || cachedSettings["incognitoMode"] == true ||
+                cachedSettings["typingMemoryEnabled"] != true
+            ) {
+                result.success(false)
+                return
+            }
+        }
         when (call.method) {
             "commitText" -> {
                 val text = call.argument<String>("text") ?: ""
                 val newCursorPosition = call.argument<Int>("newCursorPosition") ?: 1
-                hasComposingText = false
                 lastSelfEditUptimeMs = SystemClock.uptimeMillis()
-                currentInputConnection?.commitText(text, newCursorPosition)
-                result.success(true)
+                val accepted = currentInputConnection?.commitText(text, newCursorPosition) == true
+                if (accepted) hasComposingText = false
+                result.success(accepted)
             }
             "setComposingText" -> {
                 val text = call.argument<String>("text") ?: ""
                 val newCursorPosition = call.argument<Int>("newCursorPosition") ?: 1
-                hasComposingText = text.isNotEmpty()
                 lastSelfEditUptimeMs = SystemClock.uptimeMillis()
-                currentInputConnection?.setComposingText(text, newCursorPosition)
-                result.success(true)
+                val accepted = currentInputConnection?.setComposingText(text, newCursorPosition) == true
+                if (accepted) hasComposingText = text.isNotEmpty()
+                result.success(accepted)
             }
             "finishComposingText" -> {
                 hasComposingText = false
@@ -430,82 +456,6 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
                 val values = (call.arguments as? Map<String, Any?>) ?: emptyMap()
                 result.success(ImeSettingsStore.save(this, values))
             }
-            "getClipboardData" -> {
-                capturePrimaryClip()
-                result.success(ImeClipboardStore.loadSnapshot(this))
-            }
-            "deleteClipboardItem" -> {
-                val id = call.argument<String>("id") ?: ""
-                result.success(ImeClipboardStore.deleteClip(this, id))
-            }
-            "togglePinClipboardItem" -> {
-                val id = call.argument<String>("id") ?: ""
-                result.success(ImeClipboardStore.togglePinClip(this, id))
-            }
-            "clearClipboardHistory" -> {
-                result.success(ImeClipboardStore.clearClips(this))
-            }
-            "addPhrase" -> {
-                val text = call.argument<String>("text") ?: ""
-                result.success(ImeClipboardStore.addPhrase(this, text))
-            }
-            "deletePhrase" -> {
-                val id = call.argument<String>("id") ?: ""
-                result.success(ImeClipboardStore.deletePhrase(this, id))
-            }
-            "togglePinPhrase" -> {
-                val id = call.argument<String>("id") ?: ""
-                result.success(ImeClipboardStore.togglePinPhrase(this, id))
-            }
-            "getTypingMemory" -> {
-                result.success(ImeTypingMemoryStore.loadSnapshot(this))
-            }
-            "recordTypingSelection" -> {
-                val pinyinKey = call.argument<String>("pinyinKey") ?: ""
-                val text = call.argument<String>("text") ?: ""
-                val isUserPhrase = call.argument<Boolean>("isUserPhrase") ?: false
-                val previousText = call.argument<String>("previousText")
-                val timestampMs = (call.argument<Number>("timestampMs")?.toLong()) ?: System.currentTimeMillis()
-                ImeTypingMemoryStore.recordSelection(
-                    context = this,
-                    pinyinKey = pinyinKey,
-                    text = text,
-                    isUserPhrase = isUserPhrase,
-                    previousText = previousText,
-                    timestampMs = timestampMs,
-                    excludeListener = typingMemoryStoreListener,
-                )
-                result.success(true)
-            }
-            "recordRecentEmoji" -> {
-                val emoji = call.argument<String>("emoji") ?: ""
-                ImeTypingMemoryStore.recordRecentEmoji(
-                    context = this,
-                    emoji = emoji,
-                    excludeListener = typingMemoryStoreListener,
-                )
-                result.success(true)
-            }
-            "deleteTypingMemoryEntry" -> {
-                val pinyinKey = call.argument<String>("pinyinKey") ?: ""
-                val text = call.argument<String>("text") ?: ""
-                result.success(
-                    ImeTypingMemoryStore.deleteEntry(
-                        context = this,
-                        pinyinKey = pinyinKey,
-                        text = text,
-                        excludeListener = typingMemoryStoreListener,
-                    )
-                )
-            }
-            "clearTypingMemory" -> {
-                result.success(
-                    ImeTypingMemoryStore.clearAll(
-                        context = this,
-                        excludeListener = typingMemoryStoreListener,
-                    )
-                )
-            }
             "openSettings" -> {
                 requestHideSelf(0)
                 val intent = Intent(this, MainActivity::class.java).apply {
@@ -514,7 +464,7 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
                 startActivity(intent)
                 result.success(true)
             }
-            else -> result.notImplemented()
+            else -> ImeDataChannel.dispatch(this, call, result, typingMemoryStoreListener, fromKeyboard = true)
         }
     }
 
@@ -527,17 +477,15 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
             val manager = clipboardManager ?: return
             val clip = manager.primaryClip ?: return
             if (clip.itemCount <= 0) return
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                val sensitive = clip.description.extras?.getBoolean(
-                    ClipDescription.EXTRA_IS_SENSITIVE,
-                    false
-                ) ?: false
-                if (sensitive) return
+            if (clip.description.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false) == true) return
+            val text = clip.getItemAt(0).text?.toString() ?: return
+            if (text.length > 8192 || text.isBlank()) return
+            val app = applicationContext
+            ImeDataChannel.worker.execute {
+                if (!ImeSecureCrypto.isLikelySensitiveSecret(text)) {
+                    runCatching { ImeClipboardStore.addClip(app, text) }
+                }
             }
-            val text = clip.getItemAt(0).coerceToText(this)?.toString() ?: return
-            if (text.isBlank()) return
-            if (ImeSecureCrypto.isLikelySensitiveSecret(text)) return
-            ImeClipboardStore.addClip(this, text)
         }
     }
 
@@ -669,6 +617,7 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
     private fun buildEditorPayload(info: EditorInfo?): Map<String, Any> {
         if (info == null) {
             return mapOf(
+                "sessionId" to sessionId,
                 "isPassword" to false,
                 "isNumber" to false,
                 "isEmail" to false,
@@ -732,6 +681,7 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
             (info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
 
         return mapOf(
+            "sessionId" to sessionId,
             "isPassword" to isPassword,
             "isNumber" to isNumber,
             "isEmail" to isEmail,
@@ -751,6 +701,8 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
             heightMode,
             isLandscapeMode(),
             bottomClipboardBarEnabled,
+            settings["heightOffset"] as? Int ?: 0,
+            settings["numberRow"] == true,
         )
         keyboardHeightPx = dpToPx(heightDp.toFloat())
         applyContainerSize()

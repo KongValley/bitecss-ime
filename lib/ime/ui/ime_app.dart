@@ -20,6 +20,11 @@ class ImeKeyboardApp extends StatefulWidget {
 
 class _ImeKeyboardAppState extends State<ImeKeyboardApp> {
   late final ImeController _controller;
+  final _themeMode = ValueNotifier(ThemeMode.light);
+
+  void _syncTheme() {
+    _themeMode.value = _controller.isDarkTheme ? ThemeMode.dark : ThemeMode.light;
+  }
 
   @override
   void initState() {
@@ -27,23 +32,26 @@ class _ImeKeyboardAppState extends State<ImeKeyboardApp> {
     _controller = ImeController(
       bridge: widget.bridge ?? MethodChannelImeBridge(),
     );
+    _controller.addListener(_syncTheme);
     unawaited(_controller.initialize());
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      unawaited(_controller.warmUpPinyinDictionary());
+      if (mounted) unawaited(_controller.warmUpPinyinDictionary());
     });
   }
 
   @override
   void dispose() {
+    _controller.removeListener(_syncTheme);
+    _themeMode.dispose();
     _controller.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _controller,
-      builder: (context, _) {
+    return ValueListenableBuilder(
+      valueListenable: _themeMode,
+      builder: (context, mode, _) {
         return MaterialApp(
           debugShowCheckedModeBanner: false,
           theme: ThemeData(
@@ -56,7 +64,7 @@ class _ImeKeyboardAppState extends State<ImeKeyboardApp> {
             brightness: Brightness.dark,
             colorSchemeSeed: const Color(0xFF6FA3FF),
           ),
-          themeMode: _controller.isDarkTheme ? ThemeMode.dark : ThemeMode.light,
+          themeMode: mode,
           home: Builder(
             builder: (context) {
               final media = MediaQuery.of(context);

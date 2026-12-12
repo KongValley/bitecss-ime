@@ -18,6 +18,33 @@ class CandidateBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = controller.theme;
+    final target = controller.forgetTarget;
+    if (target != null) {
+      return SizedBox(
+        height: ImeKeyboardTheme.toolbarHeight,
+        child: Row(
+          children: [
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                '删除「${target.text}」的记忆？',
+                style: TextStyle(color: theme.keyFg),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            TextButton(
+              onPressed: () => controller.requestForget(null),
+              child: const Text('取消'),
+            ),
+            TextButton(
+              key: const ValueKey('forget_confirm'),
+              onPressed: () => controller.forgetCandidate(target),
+              child: Text('删除', style: TextStyle(color: theme.dangerFg)),
+            ),
+          ],
+        ),
+      );
+    }
     if (controller.isComposing) {
       return _ComposingBar(controller: controller, theme: theme);
     }
@@ -105,6 +132,9 @@ class _ComposingBar extends StatelessWidget {
                             isPrimary: index == 0,
                             theme: theme,
                             onTap: () => controller.selectCandidate(item),
+                            onLongPress: controller.canForget(item)
+                                ? () => controller.requestForget(item)
+                                : null,
                           );
                         },
                       ),
@@ -134,12 +164,14 @@ class _CandidateChip extends StatelessWidget {
     required this.isPrimary,
     required this.theme,
     required this.onTap,
+    this.onLongPress,
   });
 
   final PinyinCandidate candidate;
   final bool isPrimary;
   final ImeKeyboardTheme theme;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
 
   @override
   Widget build(BuildContext context) {
@@ -151,6 +183,7 @@ class _CandidateChip extends StatelessWidget {
         borderRadius: radius,
         child: InkWell(
           onTap: onTap,
+          onLongPress: onLongPress,
           borderRadius: radius,
           child: Container(
             alignment: Alignment.center,
@@ -313,7 +346,9 @@ class _LanguagePill extends StatelessWidget {
           color: Colors.transparent,
           borderRadius: radius,
           child: InkWell(
-            onTap: controller.toggleLanguage,
+            onTap: controller.editor.prefersEnglish || controller.editor.isNumber
+                ? null
+                : controller.toggleLanguage,
             borderRadius: radius,
             child: SizedBox(
               width: 38,
@@ -626,6 +661,9 @@ class ExpandedCandidateGrid extends StatelessWidget {
                     borderRadius: radius,
                     child: InkWell(
                       onTap: () => controller.selectCandidate(candidate),
+                      onLongPress: controller.canForget(candidate)
+                          ? () => controller.requestForget(candidate)
+                          : null,
                       borderRadius: radius,
                       child: Center(
                         child: Padding(

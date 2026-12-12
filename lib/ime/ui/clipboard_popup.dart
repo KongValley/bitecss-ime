@@ -98,7 +98,10 @@ class _ClipboardPopupState extends State<ClipboardPopup> {
     final cardWidth = (screenWidth * 0.80).clamp(240.0, 356.0);
 
     final isClipboardTab = controller.clipboardTab == ClipboardTab.clipboard;
-    final hasClips = controller.clipboardItems.isNotEmpty;
+    final clips = controller.clipboardItems;
+    final hasPinned = clips.any((item) => item.pinned);
+    final canAct = !controller.clipboardError &&
+        (isClipboardTab ? clips.any((item) => !item.pinned) : clips.isNotEmpty);
     final headerHeight = isLandscape ? 44.0 : 50.0;
     final footerHeight = isLandscape ? 44.0 : 52.0;
     final cardRadius = BorderRadius.circular(theme.popupBorderRadius);
@@ -194,9 +197,19 @@ class _ClipboardPopupState extends State<ClipboardPopup> {
                     ),
                   ),
                   Expanded(
-                    child: isClipboardTab
-                        ? _buildClipboardList(controller, theme)
-                        : _buildPhrasesList(controller, theme),
+                    child: controller.clipboardError
+                        ? Center(
+                            child: TextButton(
+                              onPressed: controller.reloadClipboard,
+                              child: Text(
+                                '本地数据暂时不可用，点按重试',
+                                style: TextStyle(color: theme.dangerFg),
+                              ),
+                            ),
+                          )
+                        : isClipboardTab
+                            ? _buildClipboardList(controller, theme)
+                            : _buildPhrasesList(controller, theme),
                   ),
                   SizedBox(
                     height: footerHeight,
@@ -217,10 +230,12 @@ class _ClipboardPopupState extends State<ClipboardPopup> {
                           const SizedBox(width: 10),
                           Expanded(
                             child: _FooterPillButton(
-                              label: isClipboardTab ? '清除全部' : '存当前剪贴',
+                              label: isClipboardTab
+                                  ? (hasPinned ? '清除未置顶' : '清除全部')
+                                  : '存当前剪贴',
                               theme: theme,
-                              emphasized: hasClips,
-                              onTap: !hasClips
+                              emphasized: canAct,
+                              onTap: !canAct
                                   ? null
                                   : isClipboardTab
                                       ? () {
@@ -255,7 +270,9 @@ class _ClipboardPopupState extends State<ClipboardPopup> {
       return _EmptyState(
         theme: theme,
         icon: ClipboardStackIcon(color: theme.secondaryFg, size: 24),
-        message: '暂无剪贴板记录\n复制文本后会自动保存',
+        message: controller.isPrivateSession || !controller.settings.clipboardEnabled
+            ? '暂无剪贴板记录\n自动记录已暂停'
+            : '暂无剪贴板记录\n复制普通文本后会自动保存',
       );
     }
 

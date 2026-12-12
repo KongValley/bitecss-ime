@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:android_ime_flutter/ime/bridge/ime_bridge.dart';
 import 'package:android_ime_flutter/ime/controller/ime_controller.dart';
 import 'package:android_ime_flutter/shared/ime_models.dart';
@@ -7,6 +9,8 @@ import 'package:flutter_test/flutter_test.dart';
 
 class _FakeImeBridge implements ImeBridge {
   final List<String> committedTexts = [];
+  Completer<bool>? pendingCommit;
+  bool failClipboardDelete = false;
   final List<String> composingTexts = [];
   int deleteCount = 0;
   int enterActions = 0;
@@ -68,8 +72,9 @@ class _FakeImeBridge implements ImeBridge {
   }
 
   @override
-  Future<void> commitText(String text, {int newCursorPosition = 1}) async {
+  Future<bool> commitText(String text, {int newCursorPosition = 1}) async {
     committedTexts.add(text);
+    return pendingCommit?.future ?? Future.value(true);
   }
 
   @override
@@ -161,6 +166,7 @@ class _FakeImeBridge implements ImeBridge {
 
   @override
   Future<ClipboardSnapshot> deleteClipboardItem(String id) async {
+    if (failClipboardDelete) throw StateError('Storage unavailable');
     storedClips = storedClips.where((e) => e.id != id).toList();
     return _snapshot();
   }
@@ -179,10 +185,7 @@ class _FakeImeBridge implements ImeBridge {
 
   @override
   Future<ClipboardSnapshot> clearClipboardHistory() async {
-    final hasUnpinned = storedClips.any((e) => !e.pinned);
-    storedClips = hasUnpinned
-        ? storedClips.where((e) => e.pinned).toList()
-        : [];
+    storedClips = storedClips.where((item) => item.pinned).toList();
     return _snapshot();
   }
 
@@ -264,6 +267,7 @@ class _FakeImeBridge implements ImeBridge {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   group('ImeController', () {
     late _FakeImeBridge bridge;
     late ImeController controller;
@@ -275,6 +279,105 @@ void main() {
 
     tearDown(() {
       controller.dispose();
+    });
+
+    Future<void> typePinyin(String text) async {
+      for (final letter in text.split('')) {
+        await controller.onCharacterKey(letter);
+      }
+    }
+
+    test('slow commit preserves the next keystroke and delays learning', () async {
+      await typePinyin('nihao');
+      final gate = bridge.pendingCommit = Completer<bool>();
+      final pending = controller.onSpace();
+      expect(bridge.recordedSelections, isEmpty);
+      await typePinyin('m');
+      gate.complete(true);
+      await pending;
+      expect(controller.composingRaw, 'm');
+      expect(bridge.committedTexts, ['你好']);
+      expect(bridge.recordedSelections.single.text, '你好');
+    });
+
+    test('old partial commit cannot repopulate a password field', () async {
+      await typePinyin('nihaoma');
+      final gate = bridge.pendingCommit = Completer<bool>();
+      final pending = controller.selectCandidate(
+        controller.candidates.firstWhere((word) => word.text == '你好'),
+      );
+      bridge.onStartInputView!(
+        const EditorState(isPassword: true), const ImeSettings(), false, false,
+      );
+      gate.complete(true);
+      await pending;
+      expect(controller.composingRaw, isEmpty);
+      expect(controller.candidates, isEmpty);
+      expect(bridge.recordedSelections, isEmpty);
+    });
+
+    test('rejected commit retains draft and never learns', () async {
+      await typePinyin('nihao');
+      bridge.pendingCommit = Completer<bool>()..complete(false);
+      await controller.onSpace();
+      expect(controller.composingRaw, 'nihao');
+      expect(bridge.recordedSelections, isEmpty);
+    });
+
+    test('two quick spaces commit a candidate and a space in order', () async {
+      await typePinyin('nihao');
+      final gate = bridge.pendingCommit = Completer<bool>();
+      final first = controller.onSpace();
+      final second = controller.onSpace();
+      gate.complete(true);
+      await Future.wait([first, second]);
+      expect(bridge.committedTexts, ['你好', ' ']);
+      expect(bridge.recordedSelections.single.text, '你好');
+      expect(controller.isComposing, isFalse);
+    });
+
+    test('T9 remains active when memory reloads over a symbol panel', () async {
+      await controller.toggleLayoutMode();
+      for (final digit in '64426'.split('')) {
+        await controller.onNineKeyDigit(digit);
+      }
+      controller.openSymbols();
+      bridge.onTypingMemoryUpdated!(const TypingMemorySnapshot());
+      await controller.onDirectTextKey('！');
+      expect(bridge.committedTexts, ['你好！']);
+    });
+
+    test('punctuation preserves unmatched letters and T9 switches as pinyin', () async {
+      await typePinyin('nihaoabc');
+      await controller.onDirectTextKey('，');
+      expect(bridge.committedTexts.join(), '你好abc，');
+      await controller.toggleLayoutMode();
+      for (final digit in '64426'.split('')) {
+        await controller.onNineKeyDigit(digit);
+      }
+      await controller.toggleLanguage();
+      expect(bridge.committedTexts.last, 'nihao');
+      bridge.onSettingsChanged!(controller.settings.copyWith(skin: ImeSkin.pixel));
+      expect(controller.layout, KeyboardLayout.enQwerty);
+    });
+
+    test('private fields isolate previous words and recent emojis', () async {
+      bridge.onTypingMemoryUpdated!(const TypingMemorySnapshot(
+        entries: [
+          TypingMemoryEntry(
+            pinyinKey: "wang'xiao'ming", text: '王小明', count: 10,
+            lastUsed: 1000, isUserPhrase: true,
+          ),
+        ],
+        recentEmojis: ['🚀'],
+      ));
+      bridge.onSettingsChanged!(const ImeSettings(incognitoMode: true));
+      await typePinyin('wangxiaoming');
+      expect(controller.pinyinEngine.memoryEnabled, isFalse);
+      expect(controller.recentEmojis, isNot(contains('🚀')));
+      bridge.onSettingsChanged!(const ImeSettings());
+      expect(controller.candidates.first.text, '王小明');
+      expect(controller.recentEmojis.first, '🚀');
     });
 
     test('composes Chinese Pinyin and commits primary candidate on Space without leaking draft by default', () async {
@@ -402,6 +505,19 @@ void main() {
       expect(controller.isComposing, isFalse);
     });
 
+    test('failed clipboard deletion preserves data and allows retry', () async {
+      await controller.toggleClipboardPopup(anchorRight: true);
+      bridge.failClipboardDelete = true;
+      await controller.deleteClipboardItem('c1');
+      expect(controller.clipboardError, isTrue);
+      expect(controller.clipboardItems.first.id, 'c1');
+      bridge.failClipboardDelete = false;
+      await controller.reloadClipboard();
+      expect(controller.clipboardError, isFalse);
+      await controller.deleteClipboardItem('c1');
+      expect(controller.clipboardItems.single.id, 'c2');
+    });
+
     test('manages clipboard popup anchor, pin, favorite, clear, and paste', () async {
       await controller.initialize();
       expect(controller.clipboardItems.length, 2);
@@ -421,6 +537,7 @@ void main() {
       expect(controller.clipboardItems.first.id, 'c2');
       await controller.clearClipboardHistory();
       expect(controller.clipboardItems.length, 1);
+      await controller.clearClipboardHistory();
       expect(controller.clipboardItems.first.id, 'c2');
 
       // Save to phrase and commit.
@@ -554,6 +671,17 @@ void main() {
       expect(controller.isComposing, isFalse);
       expect(controller.t9LockedSyllable, isNull);
       expect(controller.t9LeadingSyllables, isEmpty);
+    });
+
+    test('portrait sizing and one-hand preferences round trip', () {
+      const settings = ImeSettings(
+        handMode: ImeHandMode.right, heightOffset: 12,
+        numberRow: true, expireClipboard: true,
+      );
+      expect(ImeSettings.fromMap(settings.toMap()), settings);
+      expect(settings.keyboardHeightDp(isLandscape: false), 352);
+      expect(settings.keyboardHeightDp(isLandscape: true), 256);
+      expect(ImeSettings.fromMap({'heightOffset': 500}).heightOffset, 36);
     });
 
     test('ImeSettings serializes and restores feedback and skin fields', () {

@@ -90,6 +90,28 @@ void main() {
     });
   }
 
+  testWidgets('one-hand mode with number row', (tester) async {
+    final key = GlobalKey();
+    await pumpKeyboard(
+      tester,
+      boundaryKey: key,
+      settings: const ImeSettings(handMode: ImeHandMode.right, numberRow: true),
+    );
+    await snap(tester, key, '26_right_hand_numbers');
+    await pumpKeyboard(
+      tester,
+      boundaryKey: key,
+      settings: const ImeSettings(
+        layoutMode: ImeLayoutMode.nineKey,
+        handMode: ImeHandMode.left,
+        numberRow: true,
+        heightOffset: -24,
+        heightMode: ImeHeightMode.compact,
+      ),
+    );
+    await snap(tester, key, '27_left_hand_t9');
+  });
+
   testWidgets('26-key boards', (tester) async {
     final key = GlobalKey();
     var controller = await pumpKeyboard(tester, boundaryKey: key);
@@ -285,7 +307,7 @@ class _PreviewBridge implements ImeBridge {
   }
 
   @override
-  Future<void> commitText(String text, {int newCursorPosition = 1}) async {}
+  Future<bool> commitText(String text, {int newCursorPosition = 1}) async => true;
 
   @override
   Future<void> setComposingText(String text, {int newCursorPosition = 1}) async {}

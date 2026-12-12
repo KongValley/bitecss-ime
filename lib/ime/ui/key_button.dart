@@ -47,6 +47,7 @@ KeyButton buildImeKey({
   VoidCallback? onPressDown,
   VoidCallback? onRepeat,
   VoidCallback? onLongPress,
+  VoidCallback? onSwipeUp,
   VoidCallback? onLongPressFeedback,
   KeyPreviewShowCallback? onPreviewShow,
   VoidCallback? onPreviewHide,
@@ -136,6 +137,7 @@ KeyButton buildImeKey({
     previewLabel: previewLabel,
     longPressPreviewLabel: longPressPreviewLabel,
     onLongPress: onLongPress,
+    onSwipeUp: onSwipeUp,
     onLongPressFeedback: onLongPressFeedback,
     onPreviewShow: onPreviewShow,
     onPreviewHide: onPreviewHide,
@@ -172,6 +174,7 @@ class KeyButton extends StatefulWidget {
     this.previewLabel,
     this.longPressPreviewLabel,
     this.onLongPress,
+    this.onSwipeUp,
     this.onLongPressFeedback,
     this.onPreviewShow,
     this.onPreviewHide,
@@ -217,6 +220,7 @@ class KeyButton extends StatefulWidget {
   /// Alternate label displayed in the floating bubble once long-press fires.
   final String? longPressPreviewLabel;
   final VoidCallback? onLongPress;
+  final VoidCallback? onSwipeUp;
   final VoidCallback? onLongPressFeedback;
   final KeyPreviewShowCallback? onPreviewShow;
   final VoidCallback? onPreviewHide;
@@ -403,7 +407,19 @@ class _KeyButtonState extends State<KeyButton> with TickerProviderStateMixin {
     if (event.pointer != _activePointer) return;
     final scrub = widget.onHorizontalScrubStep;
     final start = _downPosition;
-    if (scrub == null || start == null) return;
+    if (start == null) return;
+    if (widget.onSwipeUp != null && !_longPressTriggered &&
+        start.dy - event.position.dy >= 24 &&
+        (start.dx - event.position.dx).abs() < 22) {
+      _longPressTimer?.cancel();
+      _longPressTriggered = true;
+      if (widget.longPressPreviewLabel != null) {
+        _showPreview(overrideLabel: widget.longPressPreviewLabel, isAccent: true);
+      }
+      widget.onSwipeUp!();
+      return;
+    }
+    if (scrub == null) return;
 
     final totalDx = event.position.dx - start.dx;
     if (!_scrubbing && totalDx.abs() >= 18) {

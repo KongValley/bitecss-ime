@@ -26,8 +26,9 @@ class _TestImeBridge implements ImeBridge {
   }) {}
 
   @override
-  Future<void> commitText(String text, {int newCursorPosition = 1}) async {
+  Future<bool> commitText(String text, {int newCursorPosition = 1}) async {
     committedTexts.add(text);
+    return true;
   }
 
   @override
@@ -139,6 +140,7 @@ class _TestImeBridge implements ImeBridge {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   late PinyinEngine engine;
 
   setUpAll(() async {

@@ -5,6 +5,7 @@ import 'package:android_ime_flutter/shared/ime_models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   group('segmentPinyin', () {
     test('segments common multi-syllable strings accurately', () {
       expect(segmentPinyin('nihao').displayText, "ni'hao");
@@ -63,7 +64,16 @@ void main() {
       expect(engine.query('srf').any((c) => c.text == '输入法'), isTrue);
     });
 
-    test('composes multi-syllable sentences greedily', () {
+    test('mixed initials, adjacent typos and retroflex variants keep full consumption', () {
+      for (final entry in {'shurf': '输入法', 'nihoa': '你好', 'zongguo': '中国'}.entries) {
+        final word = engine.query(entry.key).firstWhere((item) => item.text == entry.value);
+        expect(word.consumedLength, entry.key.length);
+      }
+      expect(engine.query('nihao').first.text, '你好');
+      expect(engine.query("ni'ho'a").any((word) => word.text == '你好'), isFalse);
+    });
+
+    test('composes multi-syllable sentences', () {
       final candidates = engine.query('nihaoshijie');
       expect(candidates, isNotEmpty);
       expect(candidates.first.text, '你好世界');

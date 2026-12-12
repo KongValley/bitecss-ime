@@ -29,7 +29,7 @@ abstract class ImeBridge {
     TypingMemoryUpdatedCallback? onTypingMemoryUpdated,
   });
 
-  Future<void> commitText(String text, {int newCursorPosition = 1});
+  Future<bool> commitText(String text, {int newCursorPosition = 1});
   Future<void> setComposingText(String text, {int newCursorPosition = 1});
   Future<void> finishComposingText();
   Future<void> deleteSurroundingText({int beforeLength = 1, int afterLength = 0});
@@ -77,6 +77,7 @@ class MethodChannelImeBridge implements ImeBridge {
   }
 
   final MethodChannel _channel;
+  int? _sessionId;
 
   StartInputCallback? _onStartInput;
   StartInputViewCallback? _onStartInputView;
@@ -110,6 +111,11 @@ class MethodChannelImeBridge implements ImeBridge {
 
   Future<Object?> _handleMethodCall(MethodCall call) async {
     final args = call.arguments as Map<Object?, Object?>?;
+    if (call.method == 'onStartInput' || call.method == 'onStartInputView') {
+      _sessionId = args?['sessionId'] as int?;
+    } else if (call.method == 'onFinishInputView') {
+      _sessionId = null;
+    }
     switch (call.method) {
       case 'onStartInput':
         _onStartInput?.call(EditorState.fromMap(args));
@@ -143,16 +149,22 @@ class MethodChannelImeBridge implements ImeBridge {
   }
 
   @override
-  Future<void> commitText(String text, {int newCursorPosition = 1}) {
-    return _channel.invokeMethod<void>('commitText', {
-      'text': text,
-      'newCursorPosition': newCursorPosition,
-    });
+  Future<bool> commitText(String text, {int newCursorPosition = 1}) async {
+    try {
+      return await _channel.invokeMethod<bool>('commitText', {
+        'sessionId': _sessionId,
+        'text': text,
+        'newCursorPosition': newCursorPosition,
+      }) ?? false;
+    } on PlatformException {
+      return false;
+    }
   }
 
   @override
   Future<void> setComposingText(String text, {int newCursorPosition = 1}) {
     return _channel.invokeMethod<void>('setComposingText', {
+      'sessionId': _sessionId,
       'text': text,
       'newCursorPosition': newCursorPosition,
     });
@@ -160,7 +172,7 @@ class MethodChannelImeBridge implements ImeBridge {
 
   @override
   Future<void> finishComposingText() {
-    return _channel.invokeMethod<void>('finishComposingText');
+    return _channel.invokeMethod<void>('finishComposingText', {'sessionId': _sessionId});
   }
 
   @override
@@ -169,6 +181,7 @@ class MethodChannelImeBridge implements ImeBridge {
     int afterLength = 0,
   }) {
     return _channel.invokeMethod<void>('deleteSurroundingText', {
+      'sessionId': _sessionId,
       'beforeLength': beforeLength,
       'afterLength': afterLength,
     });
@@ -176,17 +189,17 @@ class MethodChannelImeBridge implements ImeBridge {
 
   @override
   Future<void> performEnterAction() {
-    return _channel.invokeMethod<void>('performEnterAction');
+    return _channel.invokeMethod<void>('performEnterAction', {'sessionId': _sessionId});
   }
 
   @override
   Future<void> moveCursor(int delta) {
-    return _channel.invokeMethod<void>('moveCursor', {'delta': delta});
+    return _channel.invokeMethod<void>('moveCursor', {'delta': delta, 'sessionId': _sessionId});
   }
 
   @override
   Future<void> contextMenuAction(String action) {
-    return _channel.invokeMethod<void>('contextMenuAction', {'action': action});
+    return _channel.invokeMethod<void>('contextMenuAction', {'action': action, 'sessionId': _sessionId});
   }
 
   @override
@@ -319,6 +332,7 @@ class MethodChannelImeBridge implements ImeBridge {
     int? timestampMs,
   }) {
     return _channel.invokeMethod<void>('recordTypingSelection', {
+      'sessionId': _sessionId,
       'pinyinKey': pinyinKey,
       'text': text,
       'isUserPhrase': isUserPhrase,
@@ -329,7 +343,7 @@ class MethodChannelImeBridge implements ImeBridge {
 
   @override
   Future<void> recordRecentEmoji(String emoji) {
-    return _channel.invokeMethod<void>('recordRecentEmoji', {'emoji': emoji});
+    return _channel.invokeMethod<void>('recordRecentEmoji', {'emoji': emoji, 'sessionId': _sessionId});
   }
 
   @override

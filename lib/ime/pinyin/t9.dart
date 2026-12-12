@@ -88,18 +88,22 @@ Map<String, List<String>> _buildT9SyllableIndex() {
   return Map.unmodifiable(index);
 }
 
-/// Syllables that can complete [partialLetters], a trailing partial syllable
-/// such as `zh`. Most frequent first.
+final _completions = <String, List<String>>{};
+
 List<String> t9CompletionsOf(String partialLetters) {
-  if (partialLetters.isEmpty) return const [];
+  if (!kValidPinyinPrefixes.contains(partialLetters)) return const [];
+  return _completions.putIfAbsent(partialLetters, () => _completionsFor(partialLetters));
+}
+
+List<String> _completionsFor(String partialLetters) {
   final digits = t9DigitsOf(partialLetters);
   if (digits.isEmpty) return const [];
   final matches = kT9SyllablesByDigits[digits];
   if (matches == null) return const [];
-  return [
+  return List.unmodifiable([
     for (final syllable in matches)
       if (syllable.length > partialLetters.length &&
           syllable.startsWith(partialLetters))
         syllable,
-  ];
+  ]);
 }

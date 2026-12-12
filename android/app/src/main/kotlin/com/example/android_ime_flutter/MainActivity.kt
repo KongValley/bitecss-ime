@@ -9,7 +9,7 @@ import android.provider.Settings
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import com.example.android_ime_flutter.ime.FlutterImeService
-import com.example.android_ime_flutter.ime.ImeClipboardStore
+import com.example.android_ime_flutter.ime.ImeDataChannel
 import com.example.android_ime_flutter.ime.ImeFeedbackPlayer
 import com.example.android_ime_flutter.ime.ImeSettingsStore
 import com.example.android_ime_flutter.ime.ImeTypingMemoryStore
@@ -99,61 +99,24 @@ class MainActivity : FlutterActivity() {
                     )
                     result.success(true)
                 }
-                "getClipboardData" -> {
-                    result.success(ImeClipboardStore.loadSnapshot(this))
-                }
-                "addPhrase" -> {
-                    val text = call.argument<String>("text") ?: ""
-                    result.success(ImeClipboardStore.addPhrase(this, text))
-                }
-                "deletePhrase" -> {
-                    val id = call.argument<String>("id") ?: ""
-                    result.success(ImeClipboardStore.deletePhrase(this, id))
-                }
-                "togglePinPhrase" -> {
-                    val id = call.argument<String>("id") ?: ""
-                    result.success(ImeClipboardStore.togglePinPhrase(this, id))
-                }
-                "deleteClipboardItem" -> {
-                    val id = call.argument<String>("id") ?: ""
-                    result.success(ImeClipboardStore.deleteClip(this, id))
-                }
-                "clearClipboardHistory" -> {
-                    result.success(ImeClipboardStore.clearClips(this))
-                }
-                "getTypingMemory" -> {
-                    result.success(ImeTypingMemoryStore.loadSnapshot(this))
-                }
-                "deleteTypingMemoryEntry" -> {
-                    val pinyinKey = call.argument<String>("pinyinKey") ?: ""
-                    val text = call.argument<String>("text") ?: ""
-                    result.success(
-                        ImeTypingMemoryStore.deleteEntry(
-                            context = this,
-                            pinyinKey = pinyinKey,
-                            text = text,
-                            excludeListener = typingMemoryListener,
-                        )
-                    )
-                }
-                "clearTypingMemory" -> {
-                    result.success(
-                        ImeTypingMemoryStore.clearAll(
-                            context = this,
-                            excludeListener = typingMemoryListener,
-                        )
-                    )
-                }
-                else -> result.notImplemented()
+                else -> ImeDataChannel.dispatch(this, call, result, typingMemoryListener)
             }
         }
         ImeSettingsStore.addListener(settingsListener)
+    }
+
+    override fun onStart() {
+        super.onStart()
         ImeTypingMemoryStore.addListener(typingMemoryListener)
+    }
+
+    override fun onStop() {
+        ImeTypingMemoryStore.removeListener(typingMemoryListener)
+        super.onStop()
     }
 
     override fun onDestroy() {
         ImeSettingsStore.removeListener(settingsListener)
-        ImeTypingMemoryStore.removeListener(typingMemoryListener)
         methodChannel?.setMethodCallHandler(null)
         methodChannel = null
         super.onDestroy()

@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 
 /// In-memory stand-in for the Android side of the settings app.
 class FakeCompanionBridge implements CompanionAppBridge {
+  bool storageUnavailable = false;
+
   FakeCompanionBridge({
     this.status = const ImeStatus(isEnabled: true, isSelected: true),
     this.settings = const ImeSettings(),
@@ -137,10 +139,14 @@ class FakeCompanionBridge implements CompanionAppBridge {
   }
 
   @override
-  Future<ClipboardSnapshot> getClipboardData() async => clipboard;
+  Future<ClipboardSnapshot> getClipboardData() async {
+    if (storageUnavailable) throw StateError('Storage unavailable');
+    return clipboard;
+  }
 
   @override
   Future<ClipboardSnapshot> addPhrase(String text) async {
+    if (storageUnavailable) throw StateError('Storage unavailable');
     addedPhrases.add(text);
     clipboard = ClipboardSnapshot(
       clipboardItems: clipboard.clipboardItems,
@@ -192,12 +198,18 @@ class FakeCompanionBridge implements CompanionAppBridge {
   @override
   Future<ClipboardSnapshot> clearClipboardHistory() async {
     clearedHistory++;
-    clipboard = ClipboardSnapshot(phrases: clipboard.phrases);
+    clipboard = ClipboardSnapshot(
+      clipboardItems: clipboard.clipboardItems.where((item) => item.pinned).toList(),
+      phrases: clipboard.phrases,
+    );
     return clipboard;
   }
 
   @override
-  Future<TypingMemorySnapshot> getTypingMemory() async => typingMemory;
+  Future<TypingMemorySnapshot> getTypingMemory() async {
+    if (storageUnavailable) throw StateError('Storage unavailable');
+    return typingMemory;
+  }
 
   @override
   Future<TypingMemorySnapshot> deleteTypingMemoryEntry({

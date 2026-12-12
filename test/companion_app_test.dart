@@ -95,6 +95,11 @@ void main() {
     expect(bridge.savedSettings.last.heightMode, ImeHeightMode.tall);
     expect(isSelected(tester, 'seg_height_tall'), isTrue);
 
+    await tapKey(tester, 'seg_hand_left');
+    expect(bridge.savedSettings.last.handMode, ImeHandMode.left);
+    await tapKey(tester, 'switch_number_row');
+    expect(bridge.savedSettings.last.numberRow, isTrue);
+
     await tapKey(tester, 'seg_theme_dark');
     expect(bridge.savedSettings.last.themeMode, ImeThemeMode.dark);
 
@@ -129,6 +134,8 @@ void main() {
     await tapKey(tester, 'switch_clipboard');
     expect(bridge.savedSettings.last.clipboardEnabled, isFalse);
 
+    await tapKey(tester, 'switch_expire_clipboard');
+    expect(bridge.savedSettings.last.expireClipboard, isTrue);
     await tapKey(tester, 'switch_bottom_clipboard_bar');
     expect(bridge.savedSettings.last.bottomClipboardBarEnabled, isTrue);
     expect(tester.takeException(), isNull);
@@ -143,6 +150,32 @@ void main() {
 
     expect(bridge.savedSettings.last.hapticEnabled, isFalse);
     expect(find.byKey(const ValueKey('seg_haptic_medium')), findsNothing);
+  });
+
+  testWidgets('storage failures allow retry and preserve unsaved phrases',
+      (tester) async {
+    final bridge = await pumpApp(
+      tester,
+      bridge: FakeCompanionBridge()..storageUnavailable = true,
+    );
+    await reveal(tester, find.text('无法读取打字记忆，点按重试'));
+    final retry = await reveal(tester, find.text('无法读取剪贴板和常用语，点按重试'));
+    bridge.storageUnavailable = false;
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(find.text('好的，收到！'), findsOneWidget);
+    final input = await reveal(tester, find.descendant(
+      of: find.byKey(const ValueKey('section_clipboard')),
+      matching: find.byType(TextField),
+    ));
+    await tester.enterText(input, '需要保存的常用语');
+    final button = await reveal(tester, find.widgetWithText(FilledButton, '添加'));
+    bridge.storageUnavailable = true;
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(find.text('本地数据暂时不可用，请稍后重试'), findsOneWidget);
+    expect(tester.widget<TextField>(input).controller!.text, '需要保存的常用语');
+    expect(bridge.addedPhrases, isEmpty);
   });
 
   testWidgets('phrases and clipboard history are managed in tabs',

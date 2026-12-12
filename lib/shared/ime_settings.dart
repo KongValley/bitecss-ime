@@ -108,6 +108,15 @@ enum ImeHapticStrength {
   }
 }
 
+enum ImeHandMode {
+  full('全宽'),
+  left('左手'),
+  right('右手');
+
+  const ImeHandMode(this.label);
+  final String label;
+}
+
 @immutable
 class ImeSettings {
   const ImeSettings({
@@ -128,6 +137,10 @@ class ImeSettings {
     this.secureWindowEnabled = true,
     this.blockAccessibilityScrape = true,
     this.incognitoMode = false,
+    this.handMode = ImeHandMode.full,
+    this.heightOffset = 0,
+    this.numberRow = false,
+    this.expireClipboard = false,
   });
 
   final ImeHeightMode heightMode;
@@ -147,6 +160,10 @@ class ImeSettings {
   final bool secureWindowEnabled;
   final bool blockAccessibilityScrape;
   final bool incognitoMode;
+  final ImeHandMode handMode;
+  final int heightOffset;
+  final bool numberRow;
+  final bool expireClipboard;
 
   factory ImeSettings.fromMap(Map<Object?, Object?>? map) {
     if (map == null) return const ImeSettings();
@@ -170,6 +187,13 @@ class ImeSettings {
       blockAccessibilityScrape:
           (map['blockAccessibilityScrape'] as bool?) ?? true,
       incognitoMode: (map['incognitoMode'] as bool?) ?? false,
+      handMode: ImeHandMode.values.firstWhere(
+        (mode) => mode.name == map['handMode'],
+        orElse: () => ImeHandMode.full,
+      ),
+      heightOffset: ((map['heightOffset'] as int?) ?? 0).clamp(-24, 36),
+      numberRow: map['numberRow'] == true,
+      expireClipboard: map['expireClipboard'] == true,
     );
   }
 
@@ -191,6 +215,10 @@ class ImeSettings {
         'secureWindowEnabled': secureWindowEnabled,
         'blockAccessibilityScrape': blockAccessibilityScrape,
         'incognitoMode': incognitoMode,
+        'handMode': handMode.name,
+        'heightOffset': heightOffset,
+        'numberRow': numberRow,
+        'expireClipboard': expireClipboard,
       };
 
   static double bottomClipboardBarHeightDp({required bool isLandscape}) =>
@@ -213,7 +241,7 @@ class ImeSettings {
       ImeHeightMode.normal => 298,
       ImeHeightMode.tall => 326,
     } +
-        extraBottom;
+        extraBottom + heightOffset.clamp(-24, 36) + (numberRow ? 42 : 0);
   }
 
   ImeSettings copyWith({
@@ -234,6 +262,10 @@ class ImeSettings {
     bool? secureWindowEnabled,
     bool? blockAccessibilityScrape,
     bool? incognitoMode,
+    ImeHandMode? handMode,
+    int? heightOffset,
+    bool? numberRow,
+    bool? expireClipboard,
   }) {
     return ImeSettings(
       heightMode: heightMode ?? this.heightMode,
@@ -255,6 +287,10 @@ class ImeSettings {
       blockAccessibilityScrape:
           blockAccessibilityScrape ?? this.blockAccessibilityScrape,
       incognitoMode: incognitoMode ?? this.incognitoMode,
+      handMode: handMode ?? this.handMode,
+      heightOffset: heightOffset ?? this.heightOffset,
+      numberRow: numberRow ?? this.numberRow,
+      expireClipboard: expireClipboard ?? this.expireClipboard,
     );
   }
 
@@ -278,11 +314,15 @@ class ImeSettings {
             other.hideComposingText == hideComposingText &&
             other.secureWindowEnabled == secureWindowEnabled &&
             other.blockAccessibilityScrape == blockAccessibilityScrape &&
-            other.incognitoMode == incognitoMode;
+            other.incognitoMode == incognitoMode &&
+            other.handMode == handMode &&
+            other.heightOffset == heightOffset &&
+            other.numberRow == numberRow &&
+            other.expireClipboard == expireClipboard;
   }
 
   @override
-  int get hashCode => Object.hash(
+  int get hashCode => Object.hashAll([
         heightMode,
         hapticEnabled,
         hapticStrength,
@@ -300,5 +340,9 @@ class ImeSettings {
         secureWindowEnabled,
         blockAccessibilityScrape,
         incognitoMode,
-      );
+        handMode,
+        heightOffset,
+        numberRow,
+        expireClipboard,
+      ]);
 }

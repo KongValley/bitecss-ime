@@ -1,11 +1,13 @@
 import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:pinyin/pinyin.dart';
 
 import '../../shared/ime_models.dart';
 import 'pinyin_data.dart';
 import 'pinyin_syllables.dart';
+import 'sentence_decoder.dart';
 import 't9.dart';
 
 @immutable
@@ -38,6 +40,7 @@ class PinyinCandidate {
 
 class _FullDictionaryPayload {
   const _FullDictionaryPayload({
+    required this.decoder,
     required this.tier2Chars,
     required this.tier2Phrases,
     required this.commonTier2PhraseKeys,
@@ -46,6 +49,7 @@ class _FullDictionaryPayload {
   final Map<String, List<String>> tier2Chars;
   final Map<String, List<String>> tier2Phrases;
   final Set<String> commonTier2PhraseKeys;
+  final SentenceDecoder decoder;
 }
 
 /// Ranked result of decoding a T9 digit string.
@@ -83,6 +87,7 @@ class PinyinEngine {
   final Set<String> _commonTier2PhraseKeys = {};
   final Map<String, List<_PhraseEntry>> _prefixPhraseIndex = {};
   final Map<String, List<_PhraseEntry>> _initialPhraseIndex = {};
+  final Map<String, List<_PhraseEntry>> _spellingIndex = {};
   final Map<String, List<_PhraseEntry>> _t9InitialPhraseIndex = {};
 
   final Map<String, TypingMemoryEntry> _memoryEntries = {};
@@ -91,14 +96,20 @@ class PinyinEngine {
   final Map<String, List<_PhraseEntry>> _userInitialPhraseIndex = {};
   final Map<String, List<_PhraseEntry>> _userT9InitialPhraseIndex = {};
   final Map<String, Map<String, TypingBigramEntry>> _bigrams = {};
+  final _phraseScores = _PhraseScores();
+  final _personalScores = _PhraseScores();
 
   bool memoryEnabled = true;
   int _lastTimestamp = 0;
 
   bool _isWarmedUp = false;
+  SentenceDecoder? _decoder;
   Future<void>? _warmUpFuture;
 
   bool get isWarmedUp => _isWarmedUp;
+
+  bool hasLearned(PinyinCandidate candidate) => memoryEnabled &&
+      _memoryEntries.containsKey('${candidate.pinyinKey}|${candidate.text}');
 
   bool get _hasActiveMemory =>
       memoryEnabled && (_memoryEntries.isNotEmpty || _bigrams.isNotEmpty);
@@ -124,6 +135,7 @@ class PinyinEngine {
   void _indexPhrase(String key, List<String> words) {
     final parts = key.split("'");
     if (parts.isEmpty) return;
+    if (parts.length <= 4) _phraseScores.add(parts, 2.1);
 
     final firstPrefix = parts.first.substring(0, 1);
     final initials = parts.map((p) => p.substring(0, 1)).join();
@@ -132,6 +144,23 @@ class PinyinEngine {
     _prefixPhraseIndex.putIfAbsent(firstPrefix, () => []).add(entry);
     _initialPhraseIndex.putIfAbsent(initials, () => []).add(entry);
     if (parts.length >= 2 && parts.length <= 4) {
+      final spellings = <String>{parts.join()};
+      for (var mask = 1; mask < (1 << parts.length) - 1; mask++) {
+        spellings.add([
+          for (final part in parts.indexed)
+            (mask & (1 << part.$1)) == 0 ? part.$2 : part.$2[0],
+        ].join());
+      }
+      for (final part in parts.indexed) {
+        if (part.$2.startsWith(RegExp('^[zcs]h'))) {
+          final variant = [...parts];
+          variant[part.$1] = part.$2.replaceFirst('h', '');
+          spellings.add(variant.join());
+        }
+      }
+      for (final spelling in spellings) {
+        (_spellingIndex[spelling] ??= []).add(entry);
+      }
       final t9Initials = t9DigitsOf(initials);
       if (t9Initials.isNotEmpty) {
         _t9InitialPhraseIndex.putIfAbsent(t9Initials, () => []).add(entry);
@@ -147,7 +176,10 @@ class PinyinEngine {
   }
 
   Future<void> _runWarmUp() async {
-    final payload = await Isolate.run(_buildTier2Payload);
+    final data = await rootBundle.load('assets/dict/words.gz');
+    final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+    final payload = await Isolate.run(() => _buildTier2Payload(bytes));
+    _decoder = payload.decoder;
     _tier2Chars
       ..clear()
       ..addAll(payload.tier2Chars);
@@ -157,10 +189,13 @@ class PinyinEngine {
     _commonTier2PhraseKeys
       ..clear()
       ..addAll(payload.commonTier2PhraseKeys);
+    for (final key in _commonTier2PhraseKeys) {
+      _phraseScores.add(key.split("'"), 0.25);
+    }
     _isWarmedUp = true;
   }
 
-  static _FullDictionaryPayload _buildTier2Payload() {
+  static _FullDictionaryPayload _buildTier2Payload(List<int> bytes) {
     final tier1Sets = <String, Set<String>>{};
     for (final entry in kTier1PinyinChars.entries) {
       tier1Sets[entry.key] = entry.value.split('').toSet();
@@ -249,6 +284,7 @@ class PinyinEngine {
     }
 
     return _FullDictionaryPayload(
+      decoder: SentenceDecoder(bytes),
       tier2Chars: tier2Chars,
       tier2Phrases: tier2Phrases,
       commonTier2PhraseKeys: commonTier2PhraseKeys,
@@ -500,6 +536,7 @@ class PinyinEngine {
   }
 
   void _clearUserPhraseIndexes() {
+    _personalScores.clear();
     _userPhrasesByKey.clear();
     _userPrefixPhraseIndex.clear();
     _userInitialPhraseIndex.clear();
@@ -532,6 +569,7 @@ class PinyinEngine {
     final entry = _PhraseEntry(key: key, syllables: parts, words: list);
     _userPrefixPhraseIndex.putIfAbsent(firstPrefix, () => []).add(entry);
     if (parts.length <= 6) {
+      _personalScores.add(parts, 2.3);
       _userInitialPhraseIndex.putIfAbsent(initials, () => []).add(entry);
     }
     if (parts.length <= 4) {
@@ -611,10 +649,11 @@ class PinyinEngine {
   }) {
     final normalized = rawInput.toLowerCase();
     if (normalized.isEmpty) return const [];
-    if (segmentPinyin(normalized).syllables.isEmpty) return const [];
+    final splits = generateAlternativeSegmentations(normalized);
+    if (splits.first.syllables.isEmpty) return const [];
 
     return _querySegmentations(
-      generateAlternativeSegmentations(normalized),
+      splits,
       inputLength: normalized.length,
       letters: normalized,
       maxResults: maxResults,
@@ -709,14 +748,12 @@ class PinyinEngine {
         ? "${primary.displayText}'${normalized.substring(primary.endIndices.last)}"
         : primary.displayText;
 
-    // If a T9 jianpin match (1 digit per syllable initial) won slot #1 ahead
-    // of a weak segmentation (e.g. `293` -> `不知道` over `a'ye`), reflect its
-    // Pinyin in the composing capsule.
     if (candidates.isNotEmpty &&
         candidates.first.isPhrase &&
         candidates.first.consumedLength == normalized.length &&
         candidates.first.pinyinKey != display &&
-        candidates.first.pinyinKey.split("'").length == normalized.length &&
+        (candidates.first.pinyinKey.split("'").length == normalized.length ||
+            t9DigitsOf(candidates.first.pinyinKey.replaceAll("'", '')) == normalized) &&
         !kTier1PinyinPhrases.containsKey(primary.key) &&
         !_hasUserPhraseForKey(primary.key)) {
       display = candidates.first.pinyinKey;
@@ -965,7 +1002,7 @@ class PinyinEngine {
       score: state.score -
           4.0 +
           _t9SyllablePrior(syllable) +
-          _t9PhraseBonus(syllables),
+          _t9PhraseBonus(state.syllables, syllable),
     );
   }
 
@@ -974,7 +1011,7 @@ class PinyinEngine {
     // bonus and never outweighs a clean full-syllable segmentation.
     var bonus = 0.0;
     for (final completion in t9CompletionsOf(partial).take(8)) {
-      final value = _t9PhraseBonus([...state.syllables, completion]);
+      final value = _t9PhraseBonus(state.syllables, completion);
       if (value > bonus) bonus = value;
     }
     final completionBonus = bonus >= 4.0 ? bonus * 0.45 : bonus * 0.2;
@@ -992,38 +1029,12 @@ class PinyinEngine {
     return list != null && list.isNotEmpty;
   }
 
-  /// Bonus for the best dictionary or user-learned phrase ending at the last
-  /// syllable of [syllables]. Curated Tier-1 and learned user phrases can
-  /// promote multi-syllable words like `xi'an` over `xian`, whereas only common
-  /// Tier-2 phrases break ties among equal-syllable-count segmentations so
-  /// archaic words cannot hijack high-frequency syllables.
-  double _t9PhraseBonus(List<String> syllables) {
-    final total = syllables.length;
-    var best = 0.0;
-    if (memoryEnabled && _userPhrasesByKey.isNotEmpty) {
-      final userMaxSpan = total < 6 ? total : 6;
-      for (var span = userMaxSpan; span >= 2; span--) {
-        final key = syllables.sublist(total - span).join("'");
-        if (_hasUserPhraseForKey(key)) {
-          best = 2.3 * span;
-          break;
-        }
-      }
-    }
-    final maxSpan = total < 4 ? total : 4;
-    for (var span = maxSpan; span >= 2; span--) {
-      final key = syllables.sublist(total - span).join("'");
-      if (kTier1PinyinPhrases.containsKey(key)) {
-        if (2.1 * span > best) {
-          best = 2.1 * span;
-        }
-        break;
-      }
-      if (_commonTier2PhraseKeys.contains(key) && 0.25 * span > best) {
-        best = 0.25 * span;
-      }
-    }
-    return best;
+  double _t9PhraseBonus(List<String> previous, String last) {
+    if (previous.isEmpty) return 0;
+    final score = _phraseScores.lookup(previous, last);
+    if (!memoryEnabled || _userPhrasesByKey.isEmpty) return score;
+    final personal = _personalScores.lookup(previous, last);
+    return personal > score ? personal : score;
   }
 
   /// Tier-2 phrases ranked by character frequency proxy (pre-sorted during
@@ -1171,11 +1182,33 @@ class PinyinEngine {
       }
     }
 
-    // 2. Sentence / multi-syllable greedy composition (e.g. `nihaoshijie` -> `你好世界`,
-    // `woqufenghua` -> `我去奉化`). Skip when an exact full-input Tier-1 phrase
-    // already matched (so e.g. `shurufa` shows `输入法`, `输入`, `书`... without
-    // filler compositions like `书铺大`). When composing in T9 mode, only keep
-    // segmentations matching the best Tier-1 phrase coverage.
+    if (_decoder != null &&
+        letters.isNotEmpty &&
+        !letters.contains("'") &&
+        !hasTier1ExactMatch &&
+        !kTier1PinyinPhrases.containsKey(primary.key) &&
+        !_hasUserPhraseForKey(primary.key) &&
+        primarySyllableCount >= 3 &&
+        !primary.hasUnrecognizedTail &&
+        !primary.hasTrailingPartial) {
+      final sentences = _decoder!.decode(
+        letters,
+        nineKey: t9,
+        context: contextWord,
+        boost: _hasActiveMemory
+            ? (key, text, previous) =>
+                _candidateMemoryScore(key, text, contextWord: previous)
+            : null,
+      );
+      for (final sentence in sentences.take(1)) {
+        addCandidate(PinyinCandidate(
+          text: sentence.text,
+          consumedLength: inputLength,
+          pinyinKey: sentence.key,
+          isPhrase: true,
+        ));
+      }
+    }
     if (t9) {
       if (!hasTier1ExactMatch &&
           primarySyllableCount >= 2 &&
@@ -1308,6 +1341,30 @@ class PinyinEngine {
             }
           }
         }
+      }
+    }
+
+    if (!t9 && letters.length >= 3 && !letters.contains("'") &&
+        !kValidPinyinSyllables.contains(letters) &&
+        !kTier1PinyinPhrases.containsKey(primary.key)) {
+      final matches = <_PhraseEntry>{...?_spellingIndex[letters]};
+      if (matches.isEmpty && primary.hasUnrecognizedTail && letters.length >= 4) {
+        for (var index = 1; index < letters.length; index++) {
+          final swapped = letters.replaceRange(
+            index - 1, index + 1, '${letters[index]}${letters[index - 1]}',
+          );
+          for (final entry in _spellingIndex[swapped] ?? const <_PhraseEntry>[]) {
+            if (entry.syllables.join() == swapped) matches.add(entry);
+          }
+        }
+      }
+      for (final entry in matches.take(4)) {
+        addCandidate(PinyinCandidate(
+          text: entry.words.first,
+          consumedLength: inputLength,
+          pinyinKey: entry.key,
+          isPhrase: true,
+        ));
       }
     }
 
@@ -1907,6 +1964,32 @@ class _PhraseEntry {
   final List<String> words;
 }
 
+class _PhraseScores {
+  final _next = <String, _PhraseScores>{};
+  double _score = 0;
+
+  void clear() => _next.clear();
+
+  void add(List<String> parts, double weight) {
+    var node = this;
+    for (final syllable in parts.reversed) {
+      node = node._next.putIfAbsent(syllable, _PhraseScores.new);
+    }
+    final score = weight * parts.length;
+    if (score > node._score) node._score = score;
+  }
+
+  double lookup(List<String> previous, String last) {
+    var node = _next[last];
+    var best = 0.0;
+    for (var index = previous.length - 1; index >= 0 && node != null; index--) {
+      node = node._next[previous[index]];
+      if (node != null && node._score > best) best = node._score;
+    }
+    return best;
+  }
+}
+
 class _T9BeamState {
   const _T9BeamState({
     required this.syllables,
@@ -1924,5 +2007,12 @@ class _T9BeamState {
 int _compareT9States(_T9BeamState a, _T9BeamState b) {
   final byScore = b.score.compareTo(a.score);
   if (byScore != 0) return byScore;
-  return a.syllables.join("'").compareTo(b.syllables.join("'"));
+  final length = a.syllables.length < b.syllables.length
+      ? a.syllables.length
+      : b.syllables.length;
+  for (var index = 0; index < length; index++) {
+    final order = a.syllables[index].compareTo(b.syllables[index]);
+    if (order != 0) return order;
+  }
+  return a.syllables.length.compareTo(b.syllables.length);
 }

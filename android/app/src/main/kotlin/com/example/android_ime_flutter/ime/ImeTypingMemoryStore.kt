@@ -1,11 +1,13 @@
 package com.example.android_ime_flutter.ime
 
 import android.content.Context
+import android.util.AtomicFile
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.CopyOnWriteArraySet
-import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 
 object ImeTypingMemoryStore {
     private const val FILE_NAME = "typing_memory_v1.json"
@@ -74,7 +76,7 @@ object ImeTypingMemoryStore {
 
     private val lock = Any()
     private val listeners = CopyOnWriteArraySet<Listener>()
-    private val ioExecutor = Executors.newSingleThreadExecutor()
+    private var pendingWrite: ScheduledFuture<*>? = null
     private var cachedState: MemoryState? = null
 
     fun addListener(listener: Listener) {
@@ -98,15 +100,11 @@ object ImeTypingMemoryStore {
         previousText: String?,
         timestampMs: Long,
         excludeListener: Listener? = null,
-    ): Map<String, Any> {
+    ) {
         val cleanKey = pinyinKey.trim().lowercase()
         val cleanText = text.trim()
-        if (cleanKey.isEmpty() || cleanText.isEmpty()) {
-            return loadSnapshot(context)
-        }
+        if (cleanKey.isEmpty() || cleanText.isEmpty()) return
         val now = if (timestampMs > 0L) timestampMs else System.currentTimeMillis()
-        val snapshot: Map<String, Any>
-        val serialized: String
         synchronized(lock) {
             val state = ensureLoadedLocked(context)
             val id = "$cleanKey|$cleanText"
@@ -133,23 +131,17 @@ object ImeTypingMemoryStore {
                 trimBigramsLocked(state)
             }
 
-            snapshot = buildSnapshotMapLocked(state)
-            serialized = serializeStateLocked(state)
+            schedulePersist(context, excludeListener)
         }
-        schedulePersist(context, serialized)
-        notifyListeners(snapshot, excludeListener)
-        return snapshot
     }
 
     fun recordRecentEmoji(
         context: Context,
         emoji: String,
         excludeListener: Listener? = null,
-    ): Map<String, Any> {
+    ) {
         val clean = emoji.trim()
-        if (clean.isEmpty()) return loadSnapshot(context)
-        val snapshot: Map<String, Any>
-        val serialized: String
+        if (clean.isEmpty()) return
         synchronized(lock) {
             val state = ensureLoadedLocked(context)
             state.recentEmojis.remove(clean)
@@ -157,12 +149,8 @@ object ImeTypingMemoryStore {
             while (state.recentEmojis.size > MAX_RECENT_EMOJIS) {
                 state.recentEmojis.removeAt(state.recentEmojis.lastIndex)
             }
-            snapshot = buildSnapshotMapLocked(state)
-            serialized = serializeStateLocked(state)
+            schedulePersist(context, excludeListener)
         }
-        schedulePersist(context, serialized)
-        notifyListeners(snapshot, excludeListener)
-        return snapshot
     }
 
     fun deleteEntry(
@@ -177,9 +165,11 @@ object ImeTypingMemoryStore {
             return loadSnapshot(context)
         }
         val snapshot: Map<String, Any>
-        val serialized: String
         synchronized(lock) {
-            val state = ensureLoadedLocked(context)
+            val current = ensureLoadedLocked(context)
+            val state = MemoryState(
+                LinkedHashMap(current.entries), LinkedHashMap(current.bigrams), current.recentEmojis,
+            )
             state.entries.remove("$cleanKey|$cleanText")
             val stillHasText = state.entries.values.any { it.text == cleanText }
             if (!stillHasText) {
@@ -190,10 +180,10 @@ object ImeTypingMemoryStore {
                     state.bigrams.remove(key)
                 }
             }
+            persist(context, state)
+            cachedState = state
             snapshot = buildSnapshotMapLocked(state)
-            serialized = serializeStateLocked(state)
         }
-        schedulePersist(context, serialized)
         notifyListeners(snapshot, excludeListener)
         return snapshot
     }
@@ -203,16 +193,12 @@ object ImeTypingMemoryStore {
         excludeListener: Listener? = null,
     ): Map<String, Any> {
         val snapshot: Map<String, Any>
-        val serialized: String
         synchronized(lock) {
-            val state = ensureLoadedLocked(context)
-            state.entries.clear()
-            state.bigrams.clear()
-            state.recentEmojis.clear()
+            val state = MemoryState()
+            persist(context, state)
+            cachedState = state
             snapshot = buildSnapshotMapLocked(state)
-            serialized = serializeStateLocked(state)
         }
-        schedulePersist(context, serialized)
         notifyListeners(snapshot, excludeListener)
         return snapshot
     }
@@ -226,13 +212,12 @@ object ImeTypingMemoryStore {
 
     private fun readFromDisk(appContext: Context): MemoryState {
         val state = MemoryState()
-        val file = File(appContext.filesDir, FILE_NAME)
-        if (!file.exists()) return state
+        val target = File(appContext.filesDir, FILE_NAME)
+        val file = AtomicFile(target)
+        if (!target.exists() && !File(appContext.filesDir, "$FILE_NAME.bak").exists()) return state
         runCatching {
-            val stored = file.readText(Charsets.UTF_8)
-            if (stored.isBlank()) return@runCatching
-            val raw = ImeSecureCrypto.decrypt(stored) ?: return@runCatching
-            if (raw.isBlank()) return@runCatching
+            val stored = String(file.readFully(), Charsets.UTF_8)
+            val raw = ImeSecureCrypto.decrypt(stored)
             val root = JSONObject(raw)
 
             val entriesArr = root.optJSONArray("entries")
@@ -280,7 +265,7 @@ object ImeTypingMemoryStore {
                     }
                 }
             }
-        }
+        }.getOrElse { throw IllegalStateException("Typing memory unavailable") }
         trimEntriesLocked(state)
         trimBigramsLocked(state)
         return state
@@ -360,20 +345,33 @@ object ImeTypingMemoryStore {
         return root.toString()
     }
 
-    private fun schedulePersist(context: Context, serialized: String) {
-        val appContext = context.applicationContext
-        ioExecutor.execute {
-            runCatching {
-                val encrypted = ImeSecureCrypto.encrypt(serialized)
-                val target = File(appContext.filesDir, FILE_NAME)
-                val temp = File(appContext.filesDir, "$FILE_NAME.tmp")
-                temp.writeText(encrypted, Charsets.UTF_8)
-                if (!temp.renameTo(target)) {
-                    target.writeText(encrypted, Charsets.UTF_8)
-                    temp.delete()
+    private fun schedulePersist(context: Context, exclude: Listener?) {
+        if (pendingWrite != null) return
+        pendingWrite = ImeDataChannel.worker.schedule({
+            synchronized(lock) {
+                pendingWrite = null
+                val state = cachedState ?: return@synchronized
+                runCatching { persist(context, state) }
+                if (listeners.any { it !== exclude }) {
+                    notifyListeners(buildSnapshotMapLocked(state), exclude)
                 }
             }
+        }, 200, TimeUnit.MILLISECONDS)
+    }
+
+    private fun persist(context: Context, state: MemoryState) {
+        val encrypted = ImeSecureCrypto.encrypt(serializeStateLocked(state))
+        val file = AtomicFile(File(context.filesDir, FILE_NAME))
+        val stream = file.startWrite()
+        try {
+            stream.write(encrypted.toByteArray(Charsets.UTF_8))
+            file.finishWrite(stream)
+        } catch (failure: Exception) {
+            file.failWrite(stream)
+            throw failure
         }
+        pendingWrite?.cancel(false)
+        pendingWrite = null
     }
 
     private fun notifyListeners(snapshot: Map<String, Any>, exclude: Listener?) {

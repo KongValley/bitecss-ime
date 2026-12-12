@@ -22,6 +22,10 @@ object ImeSettingsStore {
     private const val KEY_SECURE_WINDOW_ENABLED = "secureWindowEnabled"
     private const val KEY_BLOCK_ACCESSIBILITY_SCRAPE = "blockAccessibilityScrape"
     private const val KEY_INCOGNITO_MODE = "incognitoMode"
+    private const val KEY_HAND_MODE = "handMode"
+    private const val KEY_HEIGHT_OFFSET = "heightOffset"
+    private const val KEY_NUMBER_ROW = "numberRow"
+    private const val KEY_EXPIRE_CLIPBOARD = "expireClipboard"
 
     fun interface Listener {
         fun onSettingsChanged(settings: Map<String, Any>)
@@ -57,6 +61,10 @@ object ImeSettingsStore {
             KEY_SECURE_WINDOW_ENABLED to prefs.getBoolean(KEY_SECURE_WINDOW_ENABLED, true),
             KEY_BLOCK_ACCESSIBILITY_SCRAPE to prefs.getBoolean(KEY_BLOCK_ACCESSIBILITY_SCRAPE, true),
             KEY_INCOGNITO_MODE to prefs.getBoolean(KEY_INCOGNITO_MODE, false),
+            KEY_HAND_MODE to (prefs.getString(KEY_HAND_MODE, "full") ?: "full"),
+            KEY_HEIGHT_OFFSET to prefs.getInt(KEY_HEIGHT_OFFSET, 0),
+            KEY_NUMBER_ROW to prefs.getBoolean(KEY_NUMBER_ROW, false),
+            KEY_EXPIRE_CLIPBOARD to prefs.getBoolean(KEY_EXPIRE_CLIPBOARD, false),
         )
     }
 
@@ -126,6 +134,14 @@ object ImeSettingsStore {
         (values[KEY_INCOGNITO_MODE] as? Boolean)?.let {
             editor.putBoolean(KEY_INCOGNITO_MODE, it)
         }
+        (values[KEY_HAND_MODE] as? String)?.let {
+            if (it in setOf("full", "left", "right")) editor.putString(KEY_HAND_MODE, it)
+        }
+        (values[KEY_HEIGHT_OFFSET] as? Number)?.let {
+            editor.putInt(KEY_HEIGHT_OFFSET, it.toInt().coerceIn(-24, 36))
+        }
+        (values[KEY_NUMBER_ROW] as? Boolean)?.let { editor.putBoolean(KEY_NUMBER_ROW, it) }
+        (values[KEY_EXPIRE_CLIPBOARD] as? Boolean)?.let { editor.putBoolean(KEY_EXPIRE_CLIPBOARD, it) }
         editor.apply()
 
         val updated = load(context)
@@ -137,6 +153,8 @@ object ImeSettingsStore {
         heightMode: String,
         isLandscape: Boolean,
         bottomClipboardBarEnabled: Boolean = false,
+        heightOffset: Int = 0,
+        numberRow: Boolean = false,
     ): Int {
         val extraBottom = if (bottomClipboardBarEnabled) {
             if (isLandscape) 34 else 40
@@ -156,6 +174,7 @@ object ImeSettingsStore {
                 else -> 298
             }
         }
-        return base + extraBottom
+        val extraKeys = if (isLandscape) 0 else heightOffset.coerceIn(-24, 36) + if (numberRow) 42 else 0
+        return base + extraBottom + extraKeys
     }
 }
