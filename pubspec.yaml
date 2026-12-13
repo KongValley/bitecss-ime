@@ -61,6 +61,8 @@ flutter:
   assets:
     - assets/dict/words.gz
     - assets/dict/jieba-LICENSE.txt
+    - assets/dict/context.gz
+    - assets/dict/context-LICENSE.txt
 
   fonts:
     - family: DepartureMono

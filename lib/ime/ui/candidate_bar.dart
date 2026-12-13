@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 
 import '../../shared/ime_settings.dart';
 import '../controller/ime_controller.dart';
@@ -95,17 +96,21 @@ class _ComposingBar extends StatelessWidget {
                     width: theme.isPixel ? 1.6 : 0.8,
                   ),
                 ),
-                child: Text(
-                  controller.composingDisplay,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: theme.accentKeyBg,
-                    fontSize: theme.isPixel ? 14.5 : 13.5,
-                    fontFamily: theme.keyFontFamily,
-                    fontWeight:
-                        theme.isPixel ? FontWeight.w500 : FontWeight.w600,
-                    letterSpacing: 0.2,
+                child: SingleChildScrollView(
+                  key: ValueKey(controller.candidateRevision),
+                  scrollDirection: Axis.horizontal,
+                  reverse: true,
+                  child: Text(
+                    controller.composingDisplay,
+                    maxLines: 1,
+                    style: TextStyle(
+                      color: theme.accentKeyBg,
+                      fontSize: theme.isPixel ? 14.5 : 13.5,
+                      fontFamily: theme.keyFontFamily,
+                      fontWeight:
+                          theme.isPixel ? FontWeight.w500 : FontWeight.w600,
+                      letterSpacing: 0.2,
+                    ),
                   ),
                 ),
               ),
@@ -124,6 +129,9 @@ class _ComposingBar extends StatelessWidget {
                     : ListView.builder(
                         key: ValueKey<int>(controller.candidateRevision),
                         scrollDirection: Axis.horizontal,
+                        // A new keystroke replaces this list before most
+                        // offscreen chips are ever scrolled into view.
+                        scrollCacheExtent: const ScrollCacheExtent.pixels(80),
                         itemCount: candidates.length,
                         itemBuilder: (context, index) {
                           final item = candidates[index];
@@ -566,7 +574,6 @@ class ExpandedCandidateGrid extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = controller.theme;
     final candidates = controller.candidates;
-    final radius = BorderRadius.circular(theme.chipBorderRadius);
     final filterRadius = BorderRadius.circular(theme.isPixel ? 0 : 10);
     final showSyllableFilter = controller.layout == KeyboardLayout.zhNineKey &&
         controller.t9LeadingSyllables.length > 1;
@@ -625,66 +632,50 @@ class ExpandedCandidateGrid extends StatelessWidget {
             const SizedBox(height: 6),
           ],
           Expanded(
-            child: GridView.builder(
-              key: ValueKey<int>(controller.candidateRevision),
-              padding: EdgeInsets.zero,
-              gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                maxCrossAxisExtent: 96,
-                mainAxisExtent: 46,
-                crossAxisSpacing: 6,
-                mainAxisSpacing: 6,
-              ),
-              itemCount: candidates.length,
-              itemBuilder: (context, index) {
-                final candidate = candidates[index];
-                final isPrimary = index == 0;
-                return Container(
-                  decoration: BoxDecoration(
-                    color: isPrimary ? theme.candidatePrimaryBg : theme.keyBg,
-                    borderRadius: radius,
-                    border: Border.all(
-                      color: isPrimary ? theme.chipBorder : theme.keyBorder,
-                      width: theme.isPixel ? theme.keyBorderWidth : 0.8,
-                    ),
-                    boxShadow: theme.hardKeyShadow
-                        ? [
-                            BoxShadow(
-                              color: theme.keyShadow,
-                              offset: const Offset(0, 2),
-                              blurRadius: 0,
-                            ),
-                          ]
-                        : null,
-                  ),
-                  child: Material(
-                    color: Colors.transparent,
-                    borderRadius: radius,
-                    child: InkWell(
-                      onTap: () => controller.selectCandidate(candidate),
-                      onLongPress: controller.canForget(candidate)
-                          ? () => controller.requestForget(candidate)
-                          : null,
-                      borderRadius: radius,
-                      child: Center(
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 6),
-                          child: Text(
-                            candidate.text,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight:
-                                  isPrimary ? FontWeight.w700 : FontWeight.w500,
-                              color: isPrimary
-                                  ? theme.candidatePrimaryFg
-                                  : theme.keyFg,
-                            ),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                const gap = 6.0;
+                final width = constraints.maxWidth;
+                final columns = ((width + gap) / (96 + gap)).ceil();
+                final cellWidth = (width + gap) / columns - gap;
+                final em = MediaQuery.textScalerOf(context).scale(16);
+                final border = theme.isPixel ? theme.keyBorderWidth : 0.8;
+                final textWidth = cellWidth - 12 - 2 * border;
+                bool fitsCell(int index) =>
+                    candidates[index].text.length * em <= textWidth;
+
+                // Preserve ranking when sentences and shorter prefixes mix.
+                final rows = <({int start, int count, bool fullWidth})>[];
+                for (var start = 0; start < candidates.length;) {
+                  final fullWidth = !fitsCell(start);
+                  var count = 1;
+                  while (!fullWidth &&
+                      count < columns &&
+                      start + count < candidates.length &&
+                      fitsCell(start + count)) {
+                    count++;
+                  }
+                  rows.add((start: start, count: count, fullWidth: fullWidth));
+                  start += count;
+                }
+                return ListView.separated(
+                  key: ValueKey(controller.candidateRevision),
+                  padding: EdgeInsets.zero,
+                  itemCount: rows.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: gap),
+                  itemBuilder: (context, index) {
+                    final row = rows[index];
+                    return Row(
+                      spacing: gap,
+                      children: [
+                        for (var i = row.start; i < row.start + row.count; i++)
+                          SizedBox(
+                            width: row.fullWidth ? width : cellWidth,
+                            child: _buildCandidate(candidates[i], i == 0, theme),
                           ),
-                        ),
-                      ),
-                    ),
-                  ),
+                      ],
+                    );
+                  },
                 );
               },
             ),
@@ -722,6 +713,53 @@ class ExpandedCandidateGrid extends StatelessWidget {
             ],
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildCandidate(
+    PinyinCandidate candidate,
+    bool isPrimary,
+    ImeKeyboardTheme theme,
+  ) {
+    final radius = BorderRadius.circular(theme.chipBorderRadius);
+    return Container(
+      constraints: const BoxConstraints(minHeight: 46),
+      decoration: BoxDecoration(
+        color: isPrimary ? theme.candidatePrimaryBg : theme.keyBg,
+        borderRadius: radius,
+        border: Border.all(
+          color: isPrimary ? theme.chipBorder : theme.keyBorder,
+          width: theme.isPixel ? theme.keyBorderWidth : 0.8,
+        ),
+        boxShadow: theme.hardKeyShadow
+            ? [BoxShadow(color: theme.keyShadow, offset: const Offset(0, 2))]
+            : null,
+      ),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: radius,
+        child: InkWell(
+          onTap: () => controller.selectCandidate(candidate),
+          onLongPress: controller.canForget(candidate)
+              ? () => controller.requestForget(candidate)
+              : null,
+          borderRadius: radius,
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(6),
+              child: Text(
+                candidate.text,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: isPrimary ? FontWeight.w700 : FontWeight.w500,
+                  color: isPrimary ? theme.candidatePrimaryFg : theme.keyFg,
+                ),
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }

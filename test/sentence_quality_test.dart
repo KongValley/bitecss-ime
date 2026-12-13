@@ -49,6 +49,22 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final engine = PinyinEngine();
   setUpAll(engine.warmUpFullDictionary);
+  test('private input ignores the preceding committed text', () {
+    const raw = 'xiakeyihou';
+    final standalone = engine.query(raw);
+    expect(engine.query(raw, contextWord: '今天'), isNot(standalone));
+    engine.memoryEnabled = false;
+    addTearDown(() => engine.memoryEnabled = true);
+    expect(engine.query(raw, contextWord: '今天'), standalone);
+  });
+
+  test('fallback characters remain reachable after sentence candidates', () {
+    final choices = engine.query('zhengshifenzhong');
+    final prefix = choices.firstWhere((candidate) => candidate.text == '蒸');
+    expect(prefix.pinyinKey, 'zheng');
+    expect(prefix.consumedLength, 5);
+  });
+
   for (final samples in [everyday, additional]) {
     for (final nineKey in [false, true]) {
       test('${samples.length} sentences on ${nineKey ? 9 : 26} keys', () {

@@ -5,6 +5,7 @@ import 'package:flutter/services.dart' show rootBundle;
 import 'package:pinyin/pinyin.dart';
 
 import '../../shared/ime_models.dart';
+import 'character_model.dart';
 import 'pinyin_data.dart';
 import 'pinyin_syllables.dart';
 import 'sentence_decoder.dart';
@@ -94,10 +95,15 @@ class PinyinEngine {
   final Map<String, List<String>> _userPhrasesByKey = {};
   final Map<String, List<_PhraseEntry>> _userPrefixPhraseIndex = {};
   final Map<String, List<_PhraseEntry>> _userInitialPhraseIndex = {};
+  final Map<String, List<_PhraseEntry>> _userT9PhraseIndex = {};
   final Map<String, List<_PhraseEntry>> _userT9InitialPhraseIndex = {};
   final Map<String, Map<String, TypingBigramEntry>> _bigrams = {};
   final _phraseScores = _PhraseScores();
   final _personalScores = _PhraseScores();
+
+  ({String digits, int width, Map<int, List<_T9BeamState>> frontiers})? _t9Prefix;
+
+  void clearT9Prefix() => _t9Prefix = null;
 
   bool memoryEnabled = true;
   int _lastTimestamp = 0;
@@ -176,9 +182,14 @@ class PinyinEngine {
   }
 
   Future<void> _runWarmUp() async {
-    final data = await rootBundle.load('assets/dict/words.gz');
-    final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
-    final payload = await Isolate.run(() => _buildTier2Payload(bytes));
+    final words = Uint8List.sublistView(
+      await rootBundle.load('assets/dict/words.gz'),
+    );
+    final context = Uint8List.sublistView(
+      await rootBundle.load('assets/dict/context.gz'),
+    );
+    final payload = await Isolate.run(() => _buildTier2Payload(words, context));
+    clearT9Prefix();
     _decoder = payload.decoder;
     _tier2Chars
       ..clear()
@@ -195,7 +206,10 @@ class PinyinEngine {
     _isWarmedUp = true;
   }
 
-  static _FullDictionaryPayload _buildTier2Payload(List<int> bytes) {
+  static _FullDictionaryPayload _buildTier2Payload(
+    List<int> words,
+    List<int> context,
+  ) {
     final tier1Sets = <String, Set<String>>{};
     for (final entry in kTier1PinyinChars.entries) {
       tier1Sets[entry.key] = entry.value.split('').toSet();
@@ -218,6 +232,13 @@ class PinyinEngine {
         if (tier1Sets[syllable]?.contains(char) ?? false) continue;
         tier2Chars.putIfAbsent(syllable, () => []).add(char);
       }
+    }
+
+    // Rank fallback characters before applying the result limit. Unicode
+    // order can otherwise put common characters beyond the last visible slot.
+    final model = CharacterModel(context);
+    for (final characters in tier2Chars.values) {
+      characters.sort(model.compareCharacters);
     }
 
     final tier2Phrases = <String, List<String>>{};
@@ -284,7 +305,7 @@ class PinyinEngine {
     }
 
     return _FullDictionaryPayload(
-      decoder: SentenceDecoder(bytes),
+      decoder: SentenceDecoder(words, model),
       tier2Chars: tier2Chars,
       tier2Phrases: tier2Phrases,
       commonTier2PhraseKeys: commonTier2PhraseKeys,
@@ -536,10 +557,12 @@ class PinyinEngine {
   }
 
   void _clearUserPhraseIndexes() {
+    clearT9Prefix();
     _personalScores.clear();
     _userPhrasesByKey.clear();
     _userPrefixPhraseIndex.clear();
     _userInitialPhraseIndex.clear();
+    _userT9PhraseIndex.clear();
     _userT9InitialPhraseIndex.clear();
   }
 
@@ -568,7 +591,10 @@ class PinyinEngine {
     final initials = parts.map((p) => p.substring(0, 1)).join();
     final entry = _PhraseEntry(key: key, syllables: parts, words: list);
     _userPrefixPhraseIndex.putIfAbsent(firstPrefix, () => []).add(entry);
+    final digits = t9DigitsOf(parts.join());
+    _userT9PhraseIndex.putIfAbsent(digits, () => []).add(entry);
     if (parts.length <= 6) {
+      clearT9Prefix();
       _personalScores.add(parts, 2.3);
       _userInitialPhraseIndex.putIfAbsent(initials, () => []).add(entry);
     }
@@ -680,18 +706,26 @@ class PinyinEngine {
       return const T9DecodeResult(display: '', candidates: []);
     }
 
-    final unlockedSegmentations = generateT9Segmentations(normalized);
-    final leadingSyllables = _collectT9LeadingSyllables(
-      normalized,
-      unlockedSegmentations,
-    );
-
+    // A warm decoder independently searches words for continuous input.
+    // Also bound the fallback search beyond the original 20-digit limit.
     final effectiveLock = _validateLockedT9Syllable(normalized, lockedSyllable);
+    final continuous = normalized.length > 12 &&
+        _decoder != null &&
+        effectiveLock == null &&
+        !normalized.contains("'");
+    final compact = normalized.length > 20 || continuous;
+    final unlockedSegmentations = generateT9Segmentations(
+      normalized,
+      beamWidth: continuous ? 8 : (compact ? 16 : 96),
+      maxResults: compact ? 10 : 24,
+    );
     List<PinyinSegmentResult> segmentations;
     if (effectiveLock != null) {
       segmentations = generateT9Segmentations(
         normalized,
         lockedSyllable: effectiveLock,
+        beamWidth: compact ? 16 : 96,
+        maxResults: compact ? 10 : 24,
       );
       if (segmentations.isEmpty) {
         final lockEnd = _t9SkipSeparators(normalized, effectiveLock.length);
@@ -708,6 +742,25 @@ class PinyinEngine {
       segmentations = unlockedSegmentations;
     }
 
+    // A narrow beam can prune a name before its final syllable earns the
+    // personal phrase bonus. Restore exact paths before ranking candidates.
+    if (memoryEnabled && _userT9PhraseIndex.isNotEmpty) {
+      final matches = _userT9PhraseIndex[normalized.replaceAll("'", '')];
+      if (matches != null) {
+        segmentations = _includeLearnedT9Paths(
+          normalized,
+          effectiveLock,
+          matches,
+          segmentations,
+          contextWord,
+        );
+      }
+    }
+
+    final leadingSyllables = _collectT9LeadingSyllables(
+      normalized,
+      effectiveLock == null ? segmentations : unlockedSegmentations,
+    );
     if (segmentations.isEmpty) {
       // Fall back to 9-key initial-letter abbreviations (简拼, e.g. `773` -> `输入法`,
       // `976` -> `为什么`) when the digits cannot form full syllables.
@@ -764,6 +817,62 @@ class PinyinEngine {
       candidates: candidates,
       leadingSyllables: leadingSyllables,
     );
+  }
+
+  List<PinyinSegmentResult> _includeLearnedT9Paths(
+    String raw,
+    String? lock,
+    List<_PhraseEntry> matches,
+    List<PinyinSegmentResult> segmentations,
+    String? contextWord,
+  ) {
+    final exact = <String, PinyinSegmentResult>{};
+    for (final entry in matches) {
+      if (lock != null && entry.syllables.first != lock) continue;
+      final ends = <int>[];
+      var start = 0;
+      for (final syllable in entry.syllables) {
+        final end = start + syllable.length;
+        // Explicit separators must coincide with a syllable boundary.
+        if (raw.substring(start, end).contains("'")) break;
+        ends.add(end);
+        start = _t9SkipSeparators(raw, end);
+      }
+      if (start != raw.length) continue;
+      exact[entry.key] = PinyinSegmentResult(
+        syllables: entry.syllables,
+        endIndices: ends,
+        hasTrailingPartial: false,
+        hasUnrecognizedTail: false,
+      );
+    }
+    if (exact.isEmpty) return segmentations;
+    final paths = exact.values.toList();
+    if (paths.length > 1) {
+      final scores = <String, ({int score, int lastUsed})>{};
+      for (final key in exact.keys) {
+        final best = _sortByFrequency(
+          key,
+          _userPhrasesByKey[key]!,
+          contextWord: contextWord,
+        ).first;
+        scores[key] = (
+          score: _candidateMemoryScore(key, best, contextWord: contextWord),
+          lastUsed: _candidateLastUsed(key, best, contextWord: contextWord),
+        );
+      }
+      paths.sort((a, b) {
+        final left = scores[a.key]!;
+        final right = scores[b.key]!;
+        final order = right.score.compareTo(left.score);
+        return order != 0 ? order : right.lastUsed.compareTo(left.lastUsed);
+      });
+    }
+    return [
+      ...paths,
+      for (final seg in segmentations)
+        if (!exact.containsKey(seg.key)) seg,
+    ];
   }
 
   List<PinyinCandidate> _lookupT9Jianpin(
@@ -891,86 +1000,78 @@ class PinyinEngine {
     final n = digits.length;
     if (n == 0) return const [];
 
-    final byPosition = <int, List<_T9BeamState>>{};
-    final finals = <_T9BeamState>[];
-
     final validLock = _validateLockedT9Syllable(digits, lockedSyllable);
-    if (validLock != null) {
-      final endAfterLock = _t9SkipSeparators(digits, validLock.length);
-      final initial = _t9Extend(
-        const _T9BeamState(syllables: [], ends: [], score: 0),
-        validLock,
-        validLock.length,
-      );
-      if (endAfterLock == n) {
-        finals.add(initial);
-      } else {
-        byPosition[endAfterLock] = [initial];
-      }
-    } else {
-      byPosition[_t9SkipSeparators(digits, 0)] = [
-        const _T9BeamState(syllables: [], ends: [], score: 0),
-      ];
+    final initial = validLock == null
+        ? _T9BeamState.empty
+        : _t9Extend(_T9BeamState.empty, validLock, validLock.length);
+    final first = _t9SkipSeparators(digits, validLock?.length ?? 0);
+    final frontiers = <int, List<_T9BeamState>>{first: [initial]};
+    var nextEnd = first + 1;
+
+    // Only full syllables can be extended. Keep the last six boundaries of
+    // the current draft (the longest syllable), never ranked candidates.
+    final reusable = memoryEnabled && validLock == null && !digits.contains("'");
+    final previous = _t9Prefix;
+    if (reusable &&
+        previous != null &&
+        previous.width == beamWidth &&
+        previous.digits.length + 1 == n &&
+        digits.startsWith(previous.digits)) {
+      frontiers.addAll(previous.frontiers);
+      nextEnd = n;
     }
 
-    for (var pos = 0; pos < n; pos++) {
-      final states = byPosition.remove(pos);
-      if (states == null || states.isEmpty) continue;
-      if (digits[pos] == "'") {
-        final nextPos = _t9SkipSeparators(digits, pos);
-        if (nextPos == n) {
-          finals.addAll(states);
-        } else {
-          (byPosition[nextPos] ??= []).addAll(states);
-        }
-        continue;
-      }
-
-      states.sort(_compareT9States);
-      final frontier =
-          states.length > beamWidth ? states.sublist(0, beamWidth) : states;
-      final remaining = n - pos;
-      final maxLen = remaining < 6 ? remaining : 6;
-
-      for (var len = 1; len <= maxLen; len++) {
-        final nextPos = pos + len;
-        if (digits[nextPos - 1] == "'") break;
-        final matches = kT9SyllablesByDigits[digits.substring(pos, nextPos)];
+    var finals = first == n && validLock != null ? [initial] : <_T9BeamState>[];
+    for (var end = nextEnd; end <= n; end++) {
+      if (digits[end - 1] == "'") continue;
+      final after = _t9SkipSeparators(digits, end);
+      final states = <_T9BeamState>[];
+      final earliest = end - 6 > first ? end - 6 : first;
+      for (var pos = earliest; pos < end; pos++) {
+        final frontier = frontiers[pos];
+        if (frontier == null) continue;
+        final matches = kT9SyllablesByDigits[digits.substring(pos, end)];
         if (matches == null) continue;
-        final afterSep = _t9SkipSeparators(digits, nextPos);
-        final reachesEnd = afterSep == n;
-        final hasSeparatorAfter = afterSep > nextPos;
-        final seenPartials = <String>{};
+        final length = end - pos;
+        final partials = <String>{};
         var fullTaken = 0;
-        var partialTaken = 0;
-
         for (final syllable in matches) {
-          if (syllable.length == len) {
+          if (syllable.length == length) {
             if (fullTaken >= 16) continue;
             fullTaken++;
             for (final state in frontier) {
-              final next = _t9Extend(state, syllable, nextPos);
-              if (reachesEnd) {
-                finals.add(next);
-              } else {
-                (byPosition[afterSep] ??= []).add(next);
-              }
+              states.add(_t9Extend(state, syllable, end));
             }
-          } else if (reachesEnd && !hasSeparatorAfter && partialTaken < 12) {
-            final partial = syllable.substring(0, len);
-            if (!seenPartials.add(partial)) continue;
-            partialTaken++;
+          } else if (end == n && partials.length < 12) {
+            final partial = syllable.substring(0, length);
+            if (!partials.add(partial)) continue;
+            final completions = t9CompletionsOf(partial).take(8).toList();
             for (final state in frontier) {
-              finals.add(_t9ExtendPartial(state, partial, nextPos));
+              states.add(_t9ExtendPartial(state, partial, end, completions));
             }
           }
         }
       }
+      if (states.isEmpty) continue;
+      states.sort(_compareT9States);
+      if (after == n) {
+        finals = states;
+      } else {
+        frontiers[after] = states.length > beamWidth
+            ? states.sublist(0, beamWidth)
+            : states;
+      }
     }
 
+    if (reusable) {
+      frontiers.removeWhere((pos, _) => pos <= n - 6);
+      frontiers[n] = finals
+          .where((state) => !state.trailingPartial)
+          .take(beamWidth)
+          .toList();
+      _t9Prefix = (digits: digits, width: beamWidth, frontiers: frontiers);
+    }
     if (finals.isEmpty) return const [];
-    finals.sort(_compareT9States);
-
     final results = <PinyinSegmentResult>[];
     final seenKeys = <String>{};
     for (final state in finals) {
@@ -1006,11 +1107,16 @@ class PinyinEngine {
     );
   }
 
-  _T9BeamState _t9ExtendPartial(_T9BeamState state, String partial, int end) {
+  _T9BeamState _t9ExtendPartial(
+    _T9BeamState state,
+    String partial,
+    int end,
+    List<String> completions,
+  ) {
     // A completion phrase still needs more digits, so it earns a reduced
     // bonus and never outweighs a clean full-syllable segmentation.
     var bonus = 0.0;
-    for (final completion in t9CompletionsOf(partial).take(8)) {
+    for (final completion in completions) {
       final value = _t9PhraseBonus(state.syllables, completion);
       if (value > bonus) bonus = value;
     }
@@ -1182,35 +1288,56 @@ class PinyinEngine {
       }
     }
 
-    if (_decoder != null &&
-        letters.isNotEmpty &&
-        !letters.contains("'") &&
+    final decoder = letters.isEmpty || letters.contains("'") ? null : _decoder;
+    var hasSentences = false;
+    if (decoder != null &&
         !hasTier1ExactMatch &&
         !kTier1PinyinPhrases.containsKey(primary.key) &&
         !_hasUserPhraseForKey(primary.key) &&
-        primarySyllableCount >= 3 &&
+        primarySyllableCount >= 2 &&
         !primary.hasUnrecognizedTail &&
-        !primary.hasTrailingPartial) {
-      final sentences = _decoder!.decode(
-        letters,
-        nineKey: t9,
-        context: contextWord,
-        boost: _hasActiveMemory
-            ? (key, text, previous) =>
-                _candidateMemoryScore(key, text, contextWord: previous)
-            : null,
-      );
-      for (final sentence in sentences.take(1)) {
+        (!primary.hasTrailingPartial || (t9 && primarySyllableCount >= 3))) {
+      final sentences = primarySyllableCount == 2
+          ? decoder.phrases(letters, nineKey: t9)
+          : decoder.decode(
+              letters,
+              nineKey: t9,
+              includePrefixes: primarySyllableCount >= 5,
+              context: memoryEnabled ? contextWord : null,
+              boost: _hasActiveMemory
+                  ? (key, text, previous) =>
+                      _candidateMemoryScore(key, text, contextWord: previous)
+                  : null,
+            );
+      for (final sentence in sentences) {
+        hasSentences = true;
         addCandidate(PinyinCandidate(
           text: sentence.text,
-          consumedLength: inputLength,
+          consumedLength: sentence.key.replaceAll("'", '').length,
           pinyinKey: sentence.key,
           isPhrase: true,
         ));
+        // Keep the leading word next to short compositions for partial picks.
+        if (results.length == 1 && sentence.text.length <= 4) {
+          final parts = sentence.key.split("'");
+          for (var length = parts.length - 1; length >= 2; length--) {
+            final key = parts.take(length).join("'");
+            final prefix = sentence.text.substring(0, length);
+            if (!(kTier1PinyinPhrases[key]?.contains(prefix) ?? false)) continue;
+            addCandidate(PinyinCandidate(
+              text: prefix,
+              consumedLength: parts.take(length).join().length,
+              pinyinKey: key,
+              isPhrase: true,
+            ));
+            break;
+          }
+        }
       }
     }
     if (t9) {
       if (!hasTier1ExactMatch &&
+          (!hasSentences || (memoryEnabled && _userPhrasesByKey.isNotEmpty)) &&
           primarySyllableCount >= 2 &&
           !primary.hasTrailingPartial &&
           !primary.hasUnrecognizedTail &&
@@ -1377,7 +1504,9 @@ class PinyinEngine {
     for (final seg in segmentations) {
       if (seg.syllables.length < 2) continue;
       if (t9 && seg.syllables.length > primarySyllableCount) continue;
-      for (var len = seg.syllables.length - 1; len >= 2; len--) {
+      // User phrases are capped at eight syllables. Built-in phrases are shorter.
+      final maxPrefix = (seg.syllables.length - 1).clamp(0, 8);
+      for (var len = maxPrefix; len >= 2; len--) {
         final subKey = seg.syllables.sublist(0, len).join("'");
         final consumed = seg.endIndices[len - 1];
         if (t9 && consumed < minPrefixConsumed) continue;
@@ -1421,7 +1550,19 @@ class PinyinEngine {
       }
     }
 
+    if (decoder != null && primarySyllableCount >= 3) {
+      for (final phrase in decoder.phrases(letters, nineKey: t9, prefixes: true)) {
+        addCandidate(PinyinCandidate(
+          text: phrase.text,
+          consumedLength: phrase.key.replaceAll("'", '').length,
+          pinyinKey: phrase.key,
+          isPhrase: true,
+        ));
+      }
+    }
+
     // 6. Single-syllable Hanzi candidates for the leading syllable.
+    if (results.length >= maxResults) return results;
     final leadingEntries = <({String syllable, int end})>[];
     final seenFirstSyllables = <String>{};
     for (final seg in segmentations) {
@@ -1578,6 +1719,7 @@ class PinyinEngine {
         final tier2 = _tier2Chars[entry.syllable];
         if (tier2 == null || tier2.isEmpty) continue;
         for (final ch in tier2) {
+          if (results.length >= maxResults) return results;
           addCandidate(
             PinyinCandidate(
               text: ch,
@@ -1655,6 +1797,7 @@ class PinyinEngine {
 
     // 7. Trailing partial syllable fallback (only when the entire input is a
     // single incomplete syllable).
+    if (results.length >= maxResults) return results;
     if (t9) {
       final seenPartials = <String>{};
       for (final seg in segmentations) {
@@ -1991,6 +2134,8 @@ class _PhraseScores {
 }
 
 class _T9BeamState {
+  static const empty = _T9BeamState(syllables: [], ends: [], score: 0);
+
   const _T9BeamState({
     required this.syllables,
     required this.ends,

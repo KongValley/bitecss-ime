@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'ime_theme.dart';
 
 typedef KeyPreviewShowCallback = void Function(
+  int pointer,
   Rect rect,
   String label, {
   bool isAccent,
@@ -50,7 +51,7 @@ KeyButton buildImeKey({
   VoidCallback? onSwipeUp,
   VoidCallback? onLongPressFeedback,
   KeyPreviewShowCallback? onPreviewShow,
-  VoidCallback? onPreviewHide,
+  ValueChanged<int>? onPreviewHide,
   bool autoRepeat = false,
   ValueChanged<int>? onHorizontalScrubStep,
   ValueChanged<bool>? onScrubStateChanged,
@@ -223,7 +224,7 @@ class KeyButton extends StatefulWidget {
   final VoidCallback? onSwipeUp;
   final VoidCallback? onLongPressFeedback;
   final KeyPreviewShowCallback? onPreviewShow;
-  final VoidCallback? onPreviewHide;
+  final ValueChanged<int>? onPreviewHide;
   final bool autoRepeat;
   final ValueChanged<int>? onHorizontalScrubStep;
   final ValueChanged<bool>? onScrubStateChanged;
@@ -332,17 +333,19 @@ class _KeyButtonState extends State<KeyButton> with TickerProviderStateMixin {
   }
 
   void _showPreview({String? overrideLabel, bool isAccent = false}) {
+    final pointer = _activePointer;
     final label = overrideLabel ?? widget.previewLabel;
     final callback = widget.onPreviewShow;
-    if (label == null || callback == null) return;
+    if (pointer == null || label == null || callback == null) return;
     final box = _keyBounds.currentContext?.findRenderObject() as RenderBox?;
     if (box == null || !box.hasSize) return;
     final topLeft = box.localToGlobal(Offset.zero);
-    callback(topLeft & box.size, label, isAccent: isAccent);
+    callback(pointer, topLeft & box.size, label, isAccent: isAccent);
   }
 
   void _hidePreview() {
-    widget.onPreviewHide?.call();
+    final pointer = _activePointer;
+    if (pointer != null) widget.onPreviewHide?.call(pointer);
   }
 
   void _triggerVisualPulse() {
@@ -460,11 +463,11 @@ class _KeyButtonState extends State<KeyButton> with TickerProviderStateMixin {
   void _resetPointerState() {
     final wasScrubbing = _scrubbing;
     _cancelTimers();
+    _hidePreview();
     _activePointer = null;
     _downPosition = null;
     _longPressTriggered = false;
     _scrubbing = false;
-    _hidePreview();
     if (wasScrubbing) {
       widget.onScrubStateChanged?.call(false);
     }
@@ -537,14 +540,13 @@ class _KeyButtonState extends State<KeyButton> with TickerProviderStateMixin {
       onPointerMove: _handlePointerMove,
       onPointerUp: _handlePointerUp,
       onPointerCancel: _handlePointerCancel,
-      child: SizedBox.expand(
+      child: RepaintBoundary(
         key: _keyBounds,
         child: AnimatedBuilder(
-          animation: Listenable.merge([_pressController, _rippleController]),
+          animation: _pressController,
           child: keyContent,
           builder: (context, child) {
             final pressT = _pressController.value;
-            final rippleT = _rippleController.value;
             final animated = widget.animateFeedback;
 
             final scale =
@@ -577,12 +579,13 @@ class _KeyButtonState extends State<KeyButton> with TickerProviderStateMixin {
                     blurRadius: 0,
                   ),
               ] else ...[
+                // A translucent edge avoids a blur pass for every letter.
                 if (shadowFactor > 0.02 && widget.shadowColor.a > 0)
                   BoxShadow(
-                    color: widget.shadowColor
-                        .withValues(alpha: widget.shadowColor.a * shadowFactor),
+                    color: widget.shadowColor.withValues(
+                      alpha: widget.shadowColor.a * shadowFactor * 0.65,
+                    ),
                     offset: Offset(0, 1.5 * shadowFactor),
-                    blurRadius: 3 * shadowFactor,
                   ),
                 if (shadowFactor > 0.02 && glow != null)
                   BoxShadow(
@@ -596,50 +599,51 @@ class _KeyButtonState extends State<KeyButton> with TickerProviderStateMixin {
 
             final showRipple = animated &&
                 widget.rippleColor.a > 0 &&
-                rippleT > 0.0 &&
-                rippleT < 1.0;
+                _tapLocalPosition != null;
 
             return Transform.translate(
               offset: Offset(0, translateY),
               child: Transform.scale(
                 scale: scale,
-                child: Container(
-                  width: double.infinity,
-                  height: double.infinity,
-                  margin: widget.margin,
-                  decoration: BoxDecoration(
-                    color: fill,
-                    borderRadius: radius,
-                    border: Border.all(color: border, width: borderWidth),
-                    boxShadow: shadows,
-                  ),
-                  child: ClipRRect(
-                    borderRadius: innerRadius,
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        if (hasBevel)
-                          IgnorePointer(
-                            child: CustomPaint(
-                              painter: _PixelBevelPainter(
-                                highlight: widget.highlightColor,
-                                shade: widget.shadeColor,
-                                pressed: pressT > 0.45,
+                child: Padding(
+                  padding: widget.margin,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: fill,
+                      borderRadius: radius,
+                      border: Border.all(color: border, width: borderWidth),
+                      boxShadow: shadows,
+                    ),
+                    // Animating the border must not relayout the key label.
+                    child: Padding(
+                      padding: EdgeInsets.all(widget.borderWidth),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          if (hasBevel)
+                            IgnorePointer(
+                              child: CustomPaint(
+                                painter: _PixelBevelPainter(
+                                  highlight: widget.highlightColor,
+                                  shade: widget.shadeColor,
+                                  pressed: pressT > 0.45,
+                                ),
                               ),
                             ),
-                          ),
-                        if (showRipple)
-                          IgnorePointer(
-                            child: CustomPaint(
-                              painter: _KeyPressGlowPainter(
-                                progress: rippleT,
-                                origin: _tapLocalPosition,
-                                color: widget.rippleColor,
+                          if (showRipple)
+                            IgnorePointer(
+                              child: CustomPaint(
+                                painter: _KeyPressGlowPainter(
+                                  animation: _rippleController,
+                                  origin: _tapLocalPosition,
+                                  color: widget.rippleColor,
+                                  clipRadius: innerRadius,
+                                ),
                               ),
                             ),
-                          ),
-                        child!,
-                      ],
+                          child!,
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -701,18 +705,22 @@ class _PixelBevelPainter extends CustomPainter {
 
 /// Soft radial glow that blooms from the touch point and fades out.
 class _KeyPressGlowPainter extends CustomPainter {
-  const _KeyPressGlowPainter({
-    required this.progress,
+  _KeyPressGlowPainter({
+    required this.animation,
     required this.origin,
     required this.color,
-  });
+    required this.clipRadius,
+  }) : super(repaint: animation);
 
-  final double progress;
+  final BorderRadius clipRadius;
+  final Animation<double> animation;
   final Offset? origin;
   final Color color;
 
   @override
   void paint(Canvas canvas, Size size) {
+    final progress = animation.value;
+    if (progress <= 0 || progress >= 1) return;
     final eased = Curves.easeOutCubic.transform(progress);
     final fade = (1.0 - Curves.easeInQuad.transform(progress)).clamp(0.0, 1.0);
     if (fade <= 0.005) return;
@@ -737,12 +745,16 @@ class _KeyPressGlowPainter extends CustomPainter {
         ],
         stops: const [0.0, 0.6, 1.0],
       ).createShader(Rect.fromCircle(center: center, radius: radius));
+    canvas.save();
+    canvas.clipRRect(clipRadius.toRRect(Offset.zero & size));
     canvas.drawCircle(center, radius, paint);
+    canvas.restore();
   }
 
   @override
   bool shouldRepaint(covariant _KeyPressGlowPainter oldDelegate) {
-    return oldDelegate.progress != progress ||
+    return oldDelegate.animation != animation ||
+        oldDelegate.clipRadius != clipRadius ||
         oldDelegate.origin != origin ||
         oldDelegate.color != color;
   }

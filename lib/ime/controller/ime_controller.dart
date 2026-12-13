@@ -33,6 +33,8 @@ enum ClipboardTab {
 }
 
 class ImeController extends ChangeNotifier {
+  static const _maxComposingLength = 64;
+
   ImeController({
     required this._bridge,
     PinyinEngine? pinyinEngine,
@@ -219,6 +221,7 @@ class ImeController extends ChangeNotifier {
     final couldLearn = _canLearnTyping;
     _applySettings(settings, syncLanguageFromDefault: false);
     if (couldLearn != _canLearnTyping) {
+      _pinyinEngine.clearT9Prefix();
       _session++;
       _lastCommittedWord = null;
       _sessionSelections.clear();
@@ -346,6 +349,7 @@ class ImeController extends ChangeNotifier {
   }
 
   void _clearComposingLocal({bool resetSelections = true}) {
+    _pinyinEngine.clearT9Prefix();
     _forgetTarget = null;
     _composingRaw = '';
     _composingDisplay = '';
@@ -573,6 +577,7 @@ class ImeController extends ChangeNotifier {
         return;
       }
 
+      if (_composingRaw.length >= _maxComposingLength) return;
       if (lowerChar == "'") {
         if (_composingRaw.isNotEmpty && !_composingRaw.endsWith("'")) {
           _composingRaw = '$_composingRaw\'';
@@ -581,7 +586,6 @@ class ImeController extends ChangeNotifier {
         return;
       }
 
-      if (_composingRaw.length >= 32) return;
       _composingRaw = '$_composingRaw$lowerChar';
       await _refreshDraft();
       return;
@@ -591,11 +595,12 @@ class ImeController extends ChangeNotifier {
     _lastCommittedWord = null;
     final output =
         _shiftMode == ShiftMode.off ? lowerChar : lowerChar.toUpperCase();
-    if (_shiftMode == ShiftMode.once) {
+    final resetShift = _shiftMode == ShiftMode.once;
+    if (resetShift) {
       _shiftMode = ShiftMode.off;
     }
     final commit = _bridge.commitText(output);
-    notifyListeners();
+    if (resetShift) notifyListeners();
     await commit;
   }
 
@@ -698,7 +703,7 @@ class ImeController extends ChangeNotifier {
   }) async {
     _triggerFeedbackIfNeeded(triggerFeedback, ImeFeedbackType.standard);
     if (_layout != KeyboardLayout.zhNineKey) return;
-    if (_composingRaw.length >= 20) return;
+    if (_composingRaw.length >= _maxComposingLength) return;
     _composingRaw = '$_composingRaw$digit';
     await _refreshDraft();
   }
@@ -708,7 +713,7 @@ class ImeController extends ChangeNotifier {
     _triggerFeedbackIfNeeded(triggerFeedback, ImeFeedbackType.standard);
     if (_layout != KeyboardLayout.zhNineKey) return;
     if (_composingRaw.isEmpty || _composingRaw.endsWith("'")) return;
-    if (_composingRaw.length >= 20) return;
+    if (_composingRaw.length >= _maxComposingLength) return;
     _composingRaw = "$_composingRaw'";
     await _refreshDraft();
   }

@@ -122,7 +122,7 @@ flutter build apk --debug --no-pub
 | --- | --- |
 | 设置与键盘 | [main.dart](lib/main.dart) 中的 `main()` 启动设置页，`imeMain()` 启动键盘。 |
 | 输入会话 | [ImeController](lib/ime/controller/ime_controller.dart) 管理草稿、候选、上屏和学习时机。 |
-| 拼音引擎 | [PinyinEngine](lib/ime/pinyin/pinyin_engine.dart) 生成候选，[SentenceDecoder](lib/ime/pinyin/sentence_decoder.dart) 结合切分路径、词频和相邻词搭配为整句评分。 |
+| 拼音引擎 | [PinyinEngine](lib/ime/pinyin/pinyin_engine.dart) 生成候选，[SentenceDecoder](lib/ime/pinyin/sentence_decoder.dart) 结合切分、词频、词性和[字级上下文](lib/ime/pinyin/character_model.dart)为整句评分。 |
 | Android 服务 | [FlutterImeService](android/app/src/main/kotlin/com/example/android_ime_flutter/ime/FlutterImeService.kt) 连接目标应用，[ImeDataChannel](android/app/src/main/kotlin/com/example/android_ime_flutter/ime/ImeDataChannel.kt) 处理后台存储请求。 |
 
 <details>
@@ -130,6 +130,7 @@ flutter build apk --debug --no-pub
 
 ```powershell
 flutter test --no-pub --reporter expanded test/sentence_quality_test.dart
+flutter test --no-pub --reporter expanded tool/article_typing_test.dart
 flutter test --no-pub --reporter expanded tool/ime_benchmark_test.dart
 ```
 
@@ -138,8 +139,21 @@ flutter test --no-pub --reporter expanded tool/ime_benchmark_test.dart
 | 样本 | 26 键首选 | 26 键前五 | 九宫格首选 | 九宫格前五 |
 | --- | --- | --- | --- | --- |
 | 调优前 24 句 | 19/24 | 19/24 | 13/24 | 16/24 |
-| 调优后 24 句 | 24/24 | 24/24 | 23/24 | 24/24 |
-| 追加 12 句 | 12/12 | 12/12 | 8/12 | 11/12 |
+| 调优后 24 句 | 24/24 | 24/24 | 24/24 | 24/24 |
+| 追加 12 句 | 12/12 | 12/12 | 12/12 | 12/12 |
+
+[文章输入测试](tool/article_typing_test.dart) 使用 16 篇自编短文，按标点切成 96 个分句，共 774 个汉字。每种布局逐键输入 2,389 个字母或数字，词典预热后在无个人记录的条件下统计整句命中。首选编辑距离为各分句首选输出与原文之间的最少增、删、改字数之和。
+
+| 样本 | 布局 | 首选命中 | 前五命中 | 首选编辑距离 | 选词次数 | 锁定首音节 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 原 12 篇 | 26 键 | 62/72 | 68/72 | 19 | 81 | 0 |
+| 原 12 篇 | 九宫格 | 46/72 | 57/72 | 53 | 102 | 2 |
+| 新增 4 篇 | 26 键 | 15/24 | 18/24 | 19 | 38 | 0 |
+| 新增 4 篇 | 九宫格 | 12/24 | 14/24 | 36 | 51 | 1 |
+
+原 12 篇涵盖科技、财经、医疗、教育、体育、文学、政务、生活、交通、农业、科研和文化。确定字级模型权重后，另用天气、手机操作、烹饪和公共服务 4 篇验证。添加 `--dart-define=DETAIL=true` 可查看首选错误和目标排名。
+
+测试还会通过 `ImeController` 和模拟的 Android 通道逐篇回放，篇内保留选词记忆。每次从全部候选中选择匹配原文和拼音的最长前缀，必要时锁定九宫格首音节，逐句核对上屏文字和标点。此策略预先知道目标文字，选词次数不计滑动查找和展开候选的操作。
 
 [性能测试](tool/ime_benchmark_test.dart) 对 5 句的逐键前缀预热一轮，再采集 4 轮，每种键盘共 328 次查询。结果只反映开发机上引擎查询的中位数和第 95 百分位，不包含手机触控、界面渲染、跨平台通信或目标应用上屏耗时。
 
@@ -167,7 +181,7 @@ try {
 <details>
 <summary>离线词典来源与重新生成</summary>
 
-`assets/dict/words.gz` 包含从 Jieba v0.42.1 词频表筛选并转写的 22,674 条记录。Jieba 的 [MIT 许可](assets/dict/jieba-LICENSE.txt) 随应用打包。普通构建直接使用仓库中的资源。需要重新生成时，在仓库根目录执行以下 PowerShell 命令。
+`assets/dict/words.gz` 包含从 Jieba v0.42.1 词频表筛选并转写的 53,601 条记录，每条包含拼音、汉字、词频和词性大类。Jieba 的 [MIT 许可](assets/dict/jieba-LICENSE.txt) 随应用打包。普通构建直接使用仓库中的资源。需要重新生成时，在仓库根目录执行以下 PowerShell 命令。
 
 ```powershell
 New-Item -ItemType Directory -Force -Path build | Out-Null
@@ -177,6 +191,16 @@ Invoke-WebRequest "$base/LICENSE" -OutFile build/jieba-license.txt
 if ((Get-FileHash build/jieba-0.42.1.txt).Hash -ne '7197C3211DDD98962B036CDF40324D1EA2BFAA12BD028E68FAA70111A88E12A8') { throw '词典校验失败' }
 if ((Get-FileHash build/jieba-license.txt).Hash -ne '18BA0984839F85853B29FADAF992F7DBA8FD0CA0FBEAE34DE2B8735222DC7A37') { throw '许可校验失败' }
 dart tool/build_lexicon.dart build/jieba-0.42.1.txt build/jieba-license.txt
+```
+
+`assets/dict/context.gz` 来自 shenmin 与贡献者维护的 [Cassotis Lexicon 简体中文字符统计表](https://github.com/shenmin/cassotis-lexicon/blob/a054702770cd146cfb4b4ca18877583f3bd0a952/data/generated/dict_char_lm_sc.txt)。构建工具将 698,694 条一至四字统计记录的分数和退避代价量化，编译成压缩前缀树。该衍生数据文件以 [CC BY-SA 4.0](assets/dict/context-LICENSE.txt) 单独分发，署名和许可随应用打包。引擎在本机读取模型，用最近至多三个字为后续候选评分。
+
+```powershell
+New-Item -ItemType Directory -Force -Path build | Out-Null
+$revision = 'a054702770cd146cfb4b4ca18877583f3bd0a952'
+Invoke-WebRequest "https://raw.githubusercontent.com/shenmin/cassotis-lexicon/$revision/data/generated/dict_char_lm_sc.txt" -OutFile build/char-lm-sc.txt
+if ((Get-FileHash build/char-lm-sc.txt).Hash -ne '77D85609847ACA813A376181B26C1AAD6BFFE37130036475408A47DEF1CE72D1') { throw '模型校验失败' }
+dart tool/build_context.dart build/char-lm-sc.txt
 ```
 
 </details>

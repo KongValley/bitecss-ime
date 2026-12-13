@@ -1,6 +1,7 @@
 import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 
 import '../../shared/ime_models.dart';
 import '../../shared/ime_settings.dart';
@@ -25,60 +26,21 @@ class KeyboardShell extends StatefulWidget {
 }
 
 class _KeyboardShellState extends State<KeyboardShell> {
-  final GlobalKey _shellKey = GlobalKey();
-  Rect? _previewRect;
-  String? _previewLabel;
-  bool _previewAccent = false;
-  bool _previewVisible = false;
-  int _previewSequence = 0;
-  double _shellWidth = 0;
+  final _preview = GlobalKey<_KeyPreviewLayerState>();
+  Record? _keyLayout;
+  Widget? _keyArea;
 
   void _showPreview(
-    Rect globalRect,
+    int pointer,
+    Rect rect,
     String label, {
     bool isAccent = false,
   }) {
-    final box = _shellKey.currentContext?.findRenderObject() as RenderBox?;
-    if (box == null || !box.hasSize) return;
-    _shellWidth = box.size.width;
     if (!widget.controller.shouldShowKeyPreview) return;
-    final origin = box.localToGlobal(Offset.zero);
-    final localRect = globalRect.shift(-origin);
-    setState(() {
-      _previewRect = localRect;
-      _previewLabel = label;
-      _previewAccent = isAccent;
-      _previewVisible = true;
-      _previewSequence += 1;
-    });
+    _preview.currentState?.show(pointer, rect, label, isAccent: isAccent);
   }
 
-  void _hidePreview() {
-    if (!_previewVisible && _previewRect == null) return;
-    if (!widget.controller.settings.keyAnimationEnabled) {
-      setState(() {
-        _previewVisible = false;
-        _previewRect = null;
-        _previewLabel = null;
-        _previewAccent = false;
-      });
-      return;
-    }
-    setState(() {
-      _previewVisible = false;
-    });
-  }
-
-  void _clearDismissedPreview() {
-    if (_previewVisible || (_previewRect == null && _previewLabel == null)) {
-      return;
-    }
-    setState(() {
-      _previewRect = null;
-      _previewLabel = null;
-      _previewAccent = false;
-    });
-  }
+  void _hidePreview(int pointer) => _preview.currentState?.hide(pointer);
 
   @override
   Widget build(BuildContext context) {
@@ -99,7 +61,6 @@ class _KeyboardShellState extends State<KeyboardShell> {
         return Material(
           color: theme.backdrop,
           child: SizedBox(
-            key: _shellKey,
             height: controller.keyboardHeightDp,
             width: double.infinity,
             child: Stack(
@@ -117,7 +78,7 @@ class _KeyboardShellState extends State<KeyboardShell> {
                   ),
                 Column(
                   children: [
-                    CandidateBar(controller: controller),
+                    RepaintBoundary(child: CandidateBar(controller: controller)),
                     Expanded(
                       child: controller.candidatesExpanded &&
                               controller.isComposing
@@ -140,18 +101,16 @@ class _KeyboardShellState extends State<KeyboardShell> {
                     bottom: bottomBarHeight,
                     child: ClipboardPopup(controller: controller),
                   ),
-                if (_previewRect != null && _previewLabel != null)
-                  _KeyPreviewBubble(
-                    keyRect: _previewRect!,
-                    label: _previewLabel!,
-                    isAccent: _previewAccent,
-                    visible: _previewVisible,
-                    sequence: _previewSequence,
-                    animate: controller.settings.keyAnimationEnabled,
-                    onDismissed: _clearDismissedPreview,
-                    theme: theme,
-                    shellWidth: _shellWidth,
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: RepaintBoundary(
+                      child: _KeyPreviewLayer(
+                        key: _preview,
+                        controller: controller,
+                      ),
+                    ),
                   ),
+                ),
               ],
             ),
           ),
@@ -161,6 +120,34 @@ class _KeyboardShellState extends State<KeyboardShell> {
   }
 
   Widget _buildTypingArea(ImeController controller, ImeKeyboardTheme theme) {
+    if (controller.layout != KeyboardLayout.zhQwerty &&
+        controller.layout != KeyboardLayout.zhNineKey &&
+        controller.layout != KeyboardLayout.enQwerty) {
+      _keyLayout = null;
+      _keyArea = null;
+      return _buildKeys(controller, theme);
+    }
+
+    // Reuse the keys across candidate updates. The T9 rail listens separately.
+    final layout = (
+      controller,
+      controller.layout,
+      controller.settings,
+      theme,
+      controller.isLandscape,
+      controller.layout == KeyboardLayout.zhNineKey && controller.isComposing,
+      controller.isChineseMode,
+      controller.shiftMode,
+      controller.editor.imeAction,
+    );
+    if (_keyLayout != layout) {
+      _keyArea = RepaintBoundary(child: _buildKeys(controller, theme));
+      _keyLayout = layout;
+    }
+    return _keyArea!;
+  }
+
+  Widget _buildKeys(ImeController controller, ImeKeyboardTheme theme) {
     final board = _buildBody(controller, theme);
     if (controller.isLandscape ||
         !const {
@@ -361,6 +348,96 @@ class _BottomClipboardButton extends StatelessWidget {
 /// Floating key preview: a rounded capsule with a soft drop shadow, a
 /// hairline accent outline, elastic pop-in / fade-out motion, and an accent
 /// fill when long-press switches to an alternate character.
+class _KeyPreviewLayer extends StatefulWidget {
+  const _KeyPreviewLayer({super.key, required this.controller});
+
+  final ImeController controller;
+
+  @override
+  State<_KeyPreviewLayer> createState() => _KeyPreviewLayerState();
+}
+
+class _KeyPreviewLayerState extends State<_KeyPreviewLayer> {
+  Rect? _previewRect;
+  String? _previewLabel;
+  bool _previewAccent = false;
+  int? _previewPointer;
+  bool get _previewVisible => _previewPointer != null;
+  int _previewSequence = 0;
+  int _shownSequence = 0;
+  double _shellWidth = 0;
+
+  void show(
+    int pointer,
+    Rect globalRect,
+    String label, {
+    bool isAccent = false,
+  }) {
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return;
+    _shellWidth = box.size.width;
+    final origin = box.localToGlobal(Offset.zero);
+    final localRect = globalRect.shift(-origin);
+    setState(() {
+      _previewRect = localRect;
+      _previewLabel = label;
+      _previewAccent = isAccent;
+      _previewPointer = pointer;
+      _previewSequence += 1;
+    });
+  }
+
+  void hide(int pointer) {
+    if (_previewPointer != pointer) return;
+    setState(() {
+      _previewPointer = null;
+      // A down/up pair may arrive before the first animation frame.
+      if (!widget.controller.settings.keyAnimationEnabled ||
+          _shownSequence != _previewSequence) {
+        _previewRect = null;
+        _previewLabel = null;
+        _previewAccent = false;
+      }
+    });
+  }
+
+  void _clearDismissedPreview() {
+    if (_previewVisible || (_previewRect == null && _previewLabel == null)) {
+      return;
+    }
+    setState(() {
+      _previewRect = null;
+      _previewLabel = null;
+      _previewAccent = false;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = widget.controller;
+    _shownSequence = _previewSequence;
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        if (controller.shouldShowKeyPreview &&
+            _previewRect != null &&
+            _previewLabel != null)
+          _KeyPreviewBubble(
+            keyRect: _previewRect!,
+            label: _previewLabel!,
+            isAccent: _previewAccent,
+            visible: _previewVisible,
+            sequence: _previewSequence,
+            animate: controller.settings.keyAnimationEnabled,
+            onDismissed: _clearDismissedPreview,
+            theme: controller.theme,
+            shellWidth: _shellWidth,
+          ),
+      ],
+    );
+  }
+}
+
 class _KeyPreviewBubble extends StatefulWidget {
   const _KeyPreviewBubble({
     required this.keyRect,
@@ -627,14 +704,7 @@ class _PreviewBubblePainter extends CustomPainter {
       ..arcToPoint(Offset(r, 0), radius: Radius.circular(r))
       ..close();
 
-    // Two stacked shadows give the bubble a clear lift off the key board.
-    canvas.drawShadow(
-      path,
-      shadow.withValues(alpha: shadow.a * 0.55),
-      3,
-      false,
-    );
-    canvas.drawShadow(path, shadow, 14, false);
+    canvas.drawShadow(path, shadow, 8, false);
 
     canvas.drawPath(path, Paint()..color = fill);
     canvas.drawPath(
@@ -694,7 +764,7 @@ class _QwertyBoard extends StatelessWidget {
   final ImeController controller;
   final ImeKeyboardTheme theme;
   final KeyPreviewShowCallback onPreviewShow;
-  final VoidCallback onPreviewHide;
+  final ValueChanged<int> onPreviewHide;
 
   /// Portrait caps use a roomier vertical margin so 26-key caps stay compact
   /// (~48dp tall in normal height) instead of looking overly tall; landscape
@@ -1155,7 +1225,7 @@ class _NineKeyBoard extends StatelessWidget {
   final ImeController controller;
   final ImeKeyboardTheme theme;
   final KeyPreviewShowCallback onPreviewShow;
-  final VoidCallback onPreviewHide;
+  final ValueChanged<int> onPreviewHide;
 
   static const _keyMargin =
       EdgeInsets.symmetric(horizontal: 2.0, vertical: 4.5);
@@ -1188,7 +1258,12 @@ class _NineKeyBoard extends StatelessWidget {
               children: [
                 Expanded(
                   flex: 7,
-                  child: _buildLeftRail(),
+                  child: RepaintBoundary(
+                    child: ListenableBuilder(
+                      listenable: controller,
+                      builder: (context, _) => _buildLeftRail(),
+                    ),
+                  ),
                 ),
                 const SizedBox(width: _sectionGap),
                 Expanded(
@@ -1381,6 +1456,7 @@ class _NineKeyBoard extends StatelessWidget {
                   key: const ValueKey('nine_key_syllable_rail'),
                   child: ListView.separated(
                     key: ValueKey<String>(controller.composingRaw),
+                    scrollCacheExtent: const ScrollCacheExtent.pixels(76),
                     padding:
                         const EdgeInsets.symmetric(vertical: 3, horizontal: 3),
                     itemCount: syllables.length,
@@ -1645,6 +1721,13 @@ class _EnterActionKey extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (context, _) => _buildKey(),
+    );
+  }
+
+  Widget _buildKey() {
     final action = controller.editor.imeAction;
     final label = controller.isComposing
         ? '确定'
@@ -1689,7 +1772,7 @@ class _SymbolsBoard extends StatelessWidget {
   final ImeKeyboardTheme theme;
   final bool secondPage;
   final KeyPreviewShowCallback onPreviewShow;
-  final VoidCallback onPreviewHide;
+  final ValueChanged<int> onPreviewHide;
 
   static const _page1Rows = [
     ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'],

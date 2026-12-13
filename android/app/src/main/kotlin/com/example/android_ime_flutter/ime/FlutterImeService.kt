@@ -12,6 +12,7 @@ import android.os.SystemClock
 import android.text.InputType
 import android.util.TypedValue
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -35,6 +36,7 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
     companion object {
         private const val CHANNEL_NAME = "android_ime_flutter/ime"
         private const val DART_ENTRYPOINT = "imeMain"
+        private const val REFRESH_IDLE_MS = 1500L
         private val editorActions = setOf(
             "commitText", "setComposingText", "finishComposingText", "deleteSurroundingText",
             "performEnterAction", "moveCursor", "contextMenuAction", "recordTypingSelection",
@@ -59,6 +61,8 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
     private var currentBackdropDark: Boolean = false
     private var cachedSettings: Map<String, Any> = emptyMap()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var typingRefreshRate = 0f
+    private val releaseRefreshRate = Runnable { setTypingRefreshRate(0f) }
     private var clipboardManager: ClipboardManager? = null
 
     private val settingsListener = ImeSettingsStore.Listener { updated ->
@@ -134,6 +138,17 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
         flutterView.setBlockAccessibilityScrape(blockAccessibility)
 
         val container = object : FrameLayout(this) {
+            override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        mainHandler.removeCallbacks(releaseRefreshRate)
+                        setTypingRefreshRate(typingRefreshRate)
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> scheduleRefreshRelease()
+                }
+                return super.dispatchTouchEvent(event)
+            }
+
             override fun onRequestSendAccessibilityEvent(
                 child: View,
                 event: AccessibilityEvent,
@@ -242,6 +257,7 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
 
     override fun onWindowShown() {
         super.onWindowShown()
+        updateTypingRefreshRate()
         flutterEngine?.lifecycleChannel?.appIsResumed()
         applySystemBarAppearance()
         applyPrivacyProtections(cachedSettings)
@@ -266,6 +282,9 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
     }
 
     override fun onWindowHidden() {
+        mainHandler.removeCallbacks(releaseRefreshRate)
+        setTypingRefreshRate(0f)
+        typingRefreshRate = 0f
         flutterEngine?.lifecycleChannel?.appIsInactive()
         flutterEngine?.lifecycleChannel?.appIsPaused()
         super.onWindowHidden()
@@ -273,6 +292,7 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        if (isInputViewShown) updateTypingRefreshRate()
         val settings = ImeSettingsStore.load(this)
         cachedSettings = settings
         updateKeyboardHeightFromSettings(settings)
@@ -321,6 +341,7 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(releaseRefreshRate)
         ImeSettingsStore.removeListener(settingsListener)
         ImeClipboardStore.removeListener(clipboardStoreListener)
         ImeTypingMemoryStore.removeListener(typingMemoryStoreListener)
@@ -730,7 +751,38 @@ class FlutterImeService : InputMethodService(), MethodChannel.MethodCallHandler 
             containerParams.height = totalHeight
             container.layoutParams = containerParams
         }
-        container.requestLayout()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun updateTypingRefreshRate() {
+        // onWindowShown may precede attachment. Use the IME window's display.
+        val display = window?.window?.windowManager?.defaultDisplay ?: return
+        val current = display.mode
+        typingRefreshRate = display.supportedModes
+            .filter { it.physicalWidth == current.physicalWidth &&
+                it.physicalHeight == current.physicalHeight && it.refreshRate > 60.5f }
+            .minByOrNull { abs(it.refreshRate - 120f) }?.refreshRate ?: 0f
+        setTypingRefreshRate(typingRefreshRate)
+        scheduleRefreshRelease()
+    }
+
+    private fun scheduleRefreshRelease() {
+        mainHandler.removeCallbacks(releaseRefreshRate)
+        if (typingRefreshRate > 0f) {
+            mainHandler.postDelayed(releaseRefreshRate, REFRESH_IDLE_MS)
+        }
+    }
+
+    private fun setTypingRefreshRate(rate: Float) {
+        val imeWindow = window?.window ?: return
+        val attributes = imeWindow.attributes
+        if (attributes.preferredRefreshRate != rate) {
+            attributes.preferredRefreshRate = rate
+            imeWindow.attributes = attributes
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            imeFlutterView?.requestedFrameRate = rate
+        }
     }
 
     private fun applySystemBarAppearance() {

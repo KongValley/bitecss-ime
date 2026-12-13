@@ -1,11 +1,14 @@
 import 'package:android_ime_flutter/ime/bridge/ime_bridge.dart';
 import 'package:android_ime_flutter/ime/controller/ime_controller.dart';
+import 'package:android_ime_flutter/ime/pinyin/t9.dart';
+import 'package:android_ime_flutter/ime/ui/candidate_bar.dart';
 import 'package:android_ime_flutter/ime/ui/ime_app.dart';
 import 'package:android_ime_flutter/ime/ui/key_button.dart';
 import 'package:android_ime_flutter/ime/ui/keyboard_shell.dart';
 import 'package:android_ime_flutter/shared/ime_models.dart';
 import 'package:android_ime_flutter/shared/ime_settings.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 
 class _WidgetFakeBridge implements ImeBridge {
@@ -201,6 +204,82 @@ class _WidgetFakeBridge implements ImeBridge {
 }
 
 void main() {
+  testWidgets('releasing an earlier finger keeps the held key preview', (tester) async {
+    const frame = Duration(microseconds: 8333);
+    final controller = ImeController(bridge: _WidgetFakeBridge());
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(MaterialApp(
+      home: Align(child: KeyboardShell(controller: controller)),
+    ));
+    final q = await tester.startGesture(tester.getCenter(find.text('q')), pointer: 1);
+    await tester.pump(frame);
+    final w = await tester.startGesture(tester.getCenter(find.text('w')), pointer: 2);
+    await q.up();
+    await tester.pump(frame);
+    expect(find.text('w'), findsNWidgets(2));
+    await w.up();
+    await tester.pumpAndSettle(frame);
+    expect(find.text('w'), findsOneWidget);
+    expect(controller.composingRaw, 'qw');
+  });
+
+  testWidgets('expanded T9 sentences show their endings and select the tapped text', (tester) async {
+    tester.view.physicalSize = const Size(360, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final bridge = _WidgetFakeBridge();
+    final controller = ImeController(bridge: bridge);
+    addTearDown(controller.dispose);
+    await tester.runAsync(controller.warmUpPinyinDictionary);
+    await controller.setLayoutMode(ImeLayoutMode.nineKey);
+    for (final digit in t9DigitsOf('womenyiqiquchifanba').split('')) {
+      await controller.onNineKeyDigit(digit, triggerFeedback: false);
+    }
+    await tester.pumpWidget(MaterialApp(
+      home: Align(child: KeyboardShell(controller: controller)),
+    ));
+    await tester.tap(find.byIcon(Icons.keyboard_arrow_down_rounded));
+    await tester.pumpAndSettle();
+    final panel = find.byType(ExpandedCandidateGrid);
+    Finder choice(String text) => find.descendant(of: panel, matching: find.text(text));
+    final first = controller.candidates.first.text;
+    final second = controller.candidates[1].text;
+    expect(first, '我们一起去吃饭吧');
+    for (final text in [first, second]) {
+      final paragraph = tester.renderObject<RenderParagraph>(choice(text));
+      expect(paragraph.didExceedMaxLines, isFalse);
+    }
+    expect(tester.getTopLeft(choice(first)).dy, lessThan(tester.getTopLeft(choice(second)).dy));
+    await tester.tap(choice(second));
+    await tester.pumpAndSettle();
+    expect(bridge.committedTexts, [second]);
+    expect(controller.isComposing, isFalse);
+  });
+
+  testWidgets('120 Hz preview frames keep the toolbar and adjacent keys stable', (tester) async {
+    const frame = Duration(microseconds: 8333);
+    final controller = ImeController(bridge: _WidgetFakeBridge());
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(MaterialApp(
+      home: Align(child: KeyboardShell(controller: controller)),
+    ));
+    final toolbar = find.byType(CandidateBar);
+    final originalBar = tester.widget(toolbar);
+    final neighbor = find.ancestor(of: find.text('w'), matching: find.byType(KeyButton));
+    final originalKey = tester.widget(neighbor);
+    final press = await tester.startGesture(tester.getCenter(find.text('q')));
+    await tester.pump(frame);
+    await tester.pump(frame);
+    expect(find.text('q'), findsNWidgets(2));
+    expect(tester.widget(toolbar), same(originalBar));
+    await press.up();
+    await tester.pumpAndSettle(frame);
+    expect(controller.composingRaw, 'q');
+    expect(find.text('确定'), findsOneWidget);
+    expect(tester.widget(neighbor), same(originalKey));
+  });
+
   testWidgets('portrait keyboard supports digit row, swipe, and full width reset', (tester) async {
     tester.view.physicalSize = const Size(320, 660);
     tester.view.devicePixelRatio = 1;

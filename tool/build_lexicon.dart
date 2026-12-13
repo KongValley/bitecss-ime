@@ -18,7 +18,7 @@ Future<void> main(List<String> arguments) async {
     if (fields.length != 3 || !hanzi.hasMatch(fields.first)) continue;
     final word = fields.first;
     final frequency = int.parse(fields[1]);
-    if (frequency < (word.length == 1 ? 500 : 200)) continue;
+    if (frequency < (word.length == 1 ? 500 : 40)) continue;
     final key = PinyinHelper.getPinyinE(
       word,
       separator: "'",
@@ -28,7 +28,9 @@ Future<void> main(List<String> arguments) async {
         !parts.every(kValidPinyinSyllables.contains)) {
       continue;
     }
-    words.writeln('$key $word $frequency');
+    // Keep place names distinct for province/city and city/district pairs.
+    final tag = fields[2] == 'ns' ? 'ns' : fields[2][0];
+    words.writeln('$key $word $frequency $tag');
     count++;
   }
   await Directory('assets/dict').create(recursive: true);

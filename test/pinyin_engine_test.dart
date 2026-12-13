@@ -144,6 +144,82 @@ void main() {
       expect(result.candidates.first.consumedLength, 3);
     });
 
+    test('exact learned T9 phrases survive warm-up and narrow beams', () async {
+      const key = "zhang'xiao'ming'lao'shi";
+      const text = '张晓明老师';
+      const digits = '9426494266464526744';
+      engine.recordUserPhrase(key, text);
+      expect(engine.decodeT9(digits).candidates.first.text, text);
+      final snapshot = engine.exportTypingMemory();
+      await engine.warmUpFullDictionary();
+      engine.loadTypingMemory(snapshot);
+      for (var i = 1; i < digits.length; i++) {
+        engine.decodeT9(digits.substring(0, i));
+      }
+      final result = engine.decodeT9(digits, maxResults: 1);
+      expect(result.display, key);
+      expect(result.leadingSyllables.first, 'zhang');
+      expect(result.candidates.single.text, text);
+      expect(result.candidates.single.consumedLength, digits.length);
+
+      final separated = engine.decodeT9("94264'94266464526744");
+      expect(separated.candidates.first.text, text);
+      expect(separated.candidates.first.consumedLength, digits.length + 1);
+      for (final other in [
+        engine.decodeT9("94'26494266464526744"),
+        engine.decodeT9(digits, lockedSyllable: 'xiang'),
+      ]) {
+        expect(other.candidates.map((item) => item.text), isNot(contains(text)));
+      }
+      engine.memoryEnabled = false;
+      expect(engine.decodeT9(digits).candidates.first.text, isNot(text));
+      engine.memoryEnabled = true;
+      engine.removeMemoryEntry(key, text);
+      expect(engine.decodeT9(digits).candidates.first.text, isNot(text));
+      for (final entry in const {
+        "zhang'xiao'yu'lao'shi": '张小雨老师',
+        "zhang'jia'ming'lao'shi": '张佳明老师',
+        "zhang'yu'xin'tong'xue": '张雨欣同学',
+      }.entries) {
+        engine.recordUserPhrase(entry.key, entry.value);
+        final input = t9DigitsOf(entry.key.replaceAll("'", ''));
+        expect(engine.decodeT9(input).candidates.first.text, entry.value);
+      }
+    });
+
+    test('same digits respect frequency, recency and locked readings', () {
+      engine.recordUserPhrase("feng'luo", '冯洛');
+      engine.recordUserPhrase("deng'luo", '邓洛');
+      const digits = '3364586';
+      expect(engine.decodeT9(digits).candidates.first.text, '邓洛');
+      engine.recordUserPhrase("feng'luo", '冯洛');
+      expect(engine.decodeT9(digits).candidates.first.text, '冯洛');
+      final locked = engine.decodeT9(digits, lockedSyllable: 'deng');
+      expect(locked.candidates.first.text, '邓洛');
+      expect(locked.candidates.map((item) => item.text), isNot(contains('冯洛')));
+    });
+
+    test('incremental T9 matches a fresh search across edits and beam changes', () async {
+      await engine.warmUpFullDictionary();
+      final digits = t9DigitsOf('zhongguorenminyinhang');
+      final inputs = [
+        for (var i = 1; i <= digits.length; i++) digits.substring(0, i),
+        '3364', '33644', '336448', '33644', '336442', "3364'482",
+      ];
+      for (final input in inputs) {
+        final incremental = engine.decodeT9(input);
+        engine.clearT9Prefix();
+        final fresh = engine.decodeT9(input);
+        expect(incremental.display, fresh.display, reason: input);
+        expect(incremental.leadingSyllables, fresh.leadingSyllables, reason: input);
+        expect(
+          incremental.candidates.map((c) => (c.text, c.pinyinKey, c.consumedLength)),
+          fresh.candidates.map((c) => (c.text, c.pinyinKey, c.consumedLength)),
+          reason: input,
+        );
+      }
+    });
+
     test('measures consumedLength in digits for partial selection', () {
       final result = engine.decodeT9('6442626');
       final nihao = result.candidates.firstWhere((c) => c.text == '你好');
