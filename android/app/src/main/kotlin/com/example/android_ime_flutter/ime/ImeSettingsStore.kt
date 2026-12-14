@@ -99,7 +99,7 @@ object ImeSettingsStore {
             }
         }
         (values[KEY_SKIN] as? String)?.let {
-            if (it == "classic" || it == "pixel") {
+            if (it == "classic" || it == "pixel" || it == "yahei") {
                 editor.putString(KEY_SKIN, it)
             }
         }

@@ -39,7 +39,8 @@ enum ImeThemeMode {
 /// Visual skin applied to the keyboard surface.
 enum ImeSkin {
   classic('classic', '极简经典', '圆润键帽 · 柔和阴影'),
-  pixel('pixel', '复古像素', '8-bit 边框 · 立体键帽');
+  pixel('pixel', '复古像素', '8-bit 边框 · 立体键帽'),
+  yahei('yahei', '雅黑', '灰紫配色 · 方正键帽');
 
   const ImeSkin(this.id, this.label, this.subtitle);
 
@@ -170,7 +171,9 @@ class ImeSettings {
     return ImeSettings(
       heightMode: ImeHeightMode.fromId(map['heightMode'] as String?),
       hapticEnabled: (map['hapticEnabled'] as bool?) ?? true,
-      hapticStrength: ImeHapticStrength.fromId(map['hapticStrength'] as String?),
+      hapticStrength: ImeHapticStrength.fromId(
+        map['hapticStrength'] as String?,
+      ),
       soundEnabled: (map['soundEnabled'] as bool?) ?? true,
       keyAnimationEnabled: (map['keyAnimationEnabled'] as bool?) ?? true,
       keyPreviewEnabled: (map['keyPreviewEnabled'] as bool?) ?? true,
@@ -198,28 +201,28 @@ class ImeSettings {
   }
 
   Map<String, Object> toMap() => {
-        'heightMode': heightMode.id,
-        'hapticEnabled': hapticEnabled,
-        'hapticStrength': hapticStrength.id,
-        'soundEnabled': soundEnabled,
-        'keyAnimationEnabled': keyAnimationEnabled,
-        'keyPreviewEnabled': keyPreviewEnabled,
-        'themeMode': themeMode.id,
-        'skin': skin.id,
-        'defaultLanguage': defaultLanguage.id,
-        'layoutMode': layoutMode.id,
-        'clipboardEnabled': clipboardEnabled,
-        'bottomClipboardBarEnabled': bottomClipboardBarEnabled,
-        'typingMemoryEnabled': typingMemoryEnabled,
-        'hideComposingText': hideComposingText,
-        'secureWindowEnabled': secureWindowEnabled,
-        'blockAccessibilityScrape': blockAccessibilityScrape,
-        'incognitoMode': incognitoMode,
-        'handMode': handMode.name,
-        'heightOffset': heightOffset,
-        'numberRow': numberRow,
-        'expireClipboard': expireClipboard,
-      };
+    'heightMode': heightMode.id,
+    'hapticEnabled': hapticEnabled,
+    'hapticStrength': hapticStrength.id,
+    'soundEnabled': soundEnabled,
+    'keyAnimationEnabled': keyAnimationEnabled,
+    'keyPreviewEnabled': keyPreviewEnabled,
+    'themeMode': themeMode.id,
+    'skin': skin.id,
+    'defaultLanguage': defaultLanguage.id,
+    'layoutMode': layoutMode.id,
+    'clipboardEnabled': clipboardEnabled,
+    'bottomClipboardBarEnabled': bottomClipboardBarEnabled,
+    'typingMemoryEnabled': typingMemoryEnabled,
+    'hideComposingText': hideComposingText,
+    'secureWindowEnabled': secureWindowEnabled,
+    'blockAccessibilityScrape': blockAccessibilityScrape,
+    'incognitoMode': incognitoMode,
+    'handMode': handMode.name,
+    'heightOffset': heightOffset,
+    'numberRow': numberRow,
+    'expireClipboard': expireClipboard,
+  };
 
   static double bottomClipboardBarHeightDp({required bool isLandscape}) =>
       isLandscape ? 34 : 40;
@@ -230,18 +233,20 @@ class ImeSettings {
         : 0.0;
     if (isLandscape) {
       return switch (heightMode) {
-        ImeHeightMode.compact => 236,
-        ImeHeightMode.normal => 256,
-        ImeHeightMode.tall => 276,
-      } +
+            ImeHeightMode.compact => 236,
+            ImeHeightMode.normal => 256,
+            ImeHeightMode.tall => 276,
+          } +
           extraBottom;
     }
     return switch (heightMode) {
-      ImeHeightMode.compact => 274,
-      ImeHeightMode.normal => 298,
-      ImeHeightMode.tall => 326,
-    } +
-        extraBottom + heightOffset.clamp(-24, 36) + (numberRow ? 42 : 0);
+          ImeHeightMode.compact => 274,
+          ImeHeightMode.normal => 298,
+          ImeHeightMode.tall => 326,
+        } +
+        extraBottom +
+        heightOffset.clamp(-24, 36) +
+        (numberRow ? 42 : 0);
   }
 
   ImeSettings copyWith({
@@ -323,26 +328,26 @@ class ImeSettings {
 
   @override
   int get hashCode => Object.hashAll([
-        heightMode,
-        hapticEnabled,
-        hapticStrength,
-        soundEnabled,
-        keyAnimationEnabled,
-        keyPreviewEnabled,
-        themeMode,
-        skin,
-        defaultLanguage,
-        layoutMode,
-        clipboardEnabled,
-        bottomClipboardBarEnabled,
-        typingMemoryEnabled,
-        hideComposingText,
-        secureWindowEnabled,
-        blockAccessibilityScrape,
-        incognitoMode,
-        handMode,
-        heightOffset,
-        numberRow,
-        expireClipboard,
-      ]);
+    heightMode,
+    hapticEnabled,
+    hapticStrength,
+    soundEnabled,
+    keyAnimationEnabled,
+    keyPreviewEnabled,
+    themeMode,
+    skin,
+    defaultLanguage,
+    layoutMode,
+    clipboardEnabled,
+    bottomClipboardBarEnabled,
+    typingMemoryEnabled,
+    hideComposingText,
+    secureWindowEnabled,
+    blockAccessibilityScrape,
+    incognitoMode,
+    handMode,
+    heightOffset,
+    numberRow,
+    expireClipboard,
+  ]);
 }

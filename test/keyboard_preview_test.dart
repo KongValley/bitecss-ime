@@ -33,8 +33,9 @@ void main() {
     EditorState editor = const EditorState(),
     ImeSettings settings = const ImeSettings(),
   }) async {
-    tester.view.physicalSize =
-        landscape ? const Size(2340, 1080) : const Size(1080, 2340);
+    tester.view.physicalSize = landscape
+        ? const Size(2340, 1080)
+        : const Size(1080, 2340);
     tester.view.devicePixelRatio = 3.0;
     addTearDown(tester.view.reset);
 
@@ -79,8 +80,8 @@ void main() {
   ) async {
     expect(tester.takeException(), isNull);
     if (!capture) return;
-    final boundary = boundaryKey.currentContext!.findRenderObject()
-        as RenderRepaintBoundary;
+    final boundary =
+        boundaryKey.currentContext!.findRenderObject() as RenderRepaintBoundary;
     await tester.runAsync(() async {
       final image = await boundary.toImage(pixelRatio: 2.0);
       final data = await image.toByteData(format: ui.ImageByteFormat.png);
@@ -158,6 +159,8 @@ void main() {
 
     controller = await pumpKeyboard(tester, boundaryKey: key, dark: true);
     await controller.setLayoutMode(ImeLayoutMode.nineKey);
+    await tester.pumpAndSettle();
+    await snap(tester, key, '09_ninekey_dark');
     for (final digit in '94664486'.split('')) {
       await controller.onNineKeyDigit(digit);
     }
@@ -278,6 +281,33 @@ void main() {
     await tester.pumpAndSettle();
     await snap(tester, key, '25_pixel_english_upper_dark');
   });
+
+  testWidgets('yahei skin boards', (tester) async {
+    final key = GlobalKey();
+    const yaheiSettings = ImeSettings(skin: ImeSkin.yahei);
+
+    await pumpKeyboard(tester, boundaryKey: key, settings: yaheiSettings);
+    await snap(tester, key, '26_yahei_qwerty_light');
+
+    await pumpKeyboard(
+      tester,
+      boundaryKey: key,
+      dark: true,
+      settings: yaheiSettings,
+    );
+    await snap(tester, key, '27_yahei_qwerty_dark');
+
+    await pumpKeyboard(
+      tester,
+      boundaryKey: key,
+      dark: true,
+      settings: const ImeSettings(
+        skin: ImeSkin.yahei,
+        layoutMode: ImeLayoutMode.nineKey,
+      ),
+    );
+    await snap(tester, key, '28_yahei_ninekey_dark');
+  });
 }
 
 class _PreviewBridge implements ImeBridge {
@@ -307,10 +337,14 @@ class _PreviewBridge implements ImeBridge {
   }
 
   @override
-  Future<bool> commitText(String text, {int newCursorPosition = 1}) async => true;
+  Future<bool> commitText(String text, {int newCursorPosition = 1}) async =>
+      true;
 
   @override
-  Future<void> setComposingText(String text, {int newCursorPosition = 1}) async {}
+  Future<void> setComposingText(
+    String text, {
+    int newCursorPosition = 1,
+  }) async {}
 
   @override
   Future<void> finishComposingText() async {}
@@ -349,7 +383,10 @@ class _PreviewBridge implements ImeBridge {
   Future<void> updateKeyboardHeight(double heightDp) async {}
 
   @override
-  Future<void> updateSystemBarColor(int colorArgb, {required bool isDark}) async {}
+  Future<void> updateSystemBarColor(
+    int colorArgb, {
+    required bool isDark,
+  }) async {}
 
   @override
   Future<ImeSettings> getSettings() async => const ImeSettings();
@@ -359,21 +396,21 @@ class _PreviewBridge implements ImeBridge {
 
   @override
   Future<ClipboardSnapshot> getClipboardData() async => const ClipboardSnapshot(
-        clipboardItems: [
-          ClipboardItem(
-            id: 'c1',
-            text: 'https://city-frame.app.work/demo',
-            pinned: true,
-          ),
-          ClipboardItem(id: 'c2', text: '目前请假同学：刘念、叶克'),
-          ClipboardItem(id: 'c3', text: '9787040671506'),
-          ClipboardItem(id: 'c4', text: '会议纪要：周五下午三点，线上同步进度'),
-        ],
-        phrases: [
-          QuickPhrase(id: 'p1', text: '好的，收到！'),
-          QuickPhrase(id: 'p2', text: '麻烦稍等，我确认一下'),
-        ],
-      );
+    clipboardItems: [
+      ClipboardItem(
+        id: 'c1',
+        text: 'https://city-frame.app.work/demo',
+        pinned: true,
+      ),
+      ClipboardItem(id: 'c2', text: '目前请假同学：刘念、叶克'),
+      ClipboardItem(id: 'c3', text: '9787040671506'),
+      ClipboardItem(id: 'c4', text: '会议纪要：周五下午三点，线上同步进度'),
+    ],
+    phrases: [
+      QuickPhrase(id: 'p1', text: '好的，收到！'),
+      QuickPhrase(id: 'p2', text: '麻烦稍等，我确认一下'),
+    ],
+  );
 
   @override
   Future<ClipboardSnapshot> deleteClipboardItem(String id) async =>
@@ -417,8 +454,7 @@ class _PreviewBridge implements ImeBridge {
   Future<TypingMemorySnapshot> deleteTypingMemoryEntry({
     required String pinyinKey,
     required String text,
-  }) async =>
-      const TypingMemorySnapshot();
+  }) async => const TypingMemorySnapshot();
 
   @override
   Future<TypingMemorySnapshot> clearTypingMemory() async =>

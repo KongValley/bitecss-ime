@@ -119,6 +119,11 @@ class ImeController extends ChangeNotifier {
   PinyinEngine get pinyinEngine => _pinyinEngine;
 
   bool get isChineseMode => !_editor.prefersEnglish && _primaryLanguage == ImeLanguage.zh;
+  bool get isPinyinBoard =>
+      _layout == KeyboardLayout.zhQwerty || _layout == KeyboardLayout.zhNineKey;
+  bool get usePinyinToolbar => isPinyinBoard && _settings.skin == ImeSkin.classic;
+  bool get showPinyinShortcuts => usePinyinToolbar && !_isLandscape &&
+      !_settings.bottomClipboardBarEnabled;
   bool get isComposing => _composingRaw.isNotEmpty;
   bool get isPrivateSession =>
       _settings.incognitoMode || _editor.isPrivateField;
@@ -140,8 +145,13 @@ class ImeController extends ChangeNotifier {
         isDark: isDarkTheme,
       );
 
-  double get keyboardHeightDp =>
-      _settings.keyboardHeightDp(isLandscape: _isLandscape);
+  double get keyboardHeightDp {
+    final height = _settings.keyboardHeightDp(isLandscape: _isLandscape);
+    if (showPinyinShortcuts) {
+      return height + ImeSettings.bottomClipboardBarHeightDp(isLandscape: false);
+    }
+    return height;
+  }
 
   Future<void> initialize() async {
     try {
@@ -693,6 +703,7 @@ class ImeController extends ChangeNotifier {
         _primaryLanguage == ImeLanguage.zh ? ImeLanguage.en : ImeLanguage.zh;
     _shiftMode = ShiftMode.off;
     _layout = _primaryLayout();
+    _syncNativeMetrics();
     notifyListeners();
   }
 
@@ -730,7 +741,7 @@ class ImeController extends ChangeNotifier {
     await _refreshDraft();
   }
 
-  /// Clears the entire composing buffer (used by the 9-key `重输` key).
+  /// Clears the entire composing buffer (used by the 9-key `清除` key).
   Future<void> clearComposing({bool triggerFeedback = true}) async {
     if (_composingRaw.isEmpty) return;
     _triggerFeedbackIfNeeded(triggerFeedback, ImeFeedbackType.delete);
@@ -767,6 +778,7 @@ class ImeController extends ChangeNotifier {
         _layout == KeyboardLayout.zhNineKey) {
       _layout = _primaryLayout();
     }
+    _syncNativeMetrics();
     notifyListeners();
     try {
       await _bridge.saveSettings(_settings);
@@ -851,10 +863,19 @@ class ImeController extends ChangeNotifier {
     }
   }
 
+  void openNumpad({bool triggerFeedback = true}) {
+    _triggerFeedbackIfNeeded(triggerFeedback, ImeFeedbackType.function);
+    _candidatesExpanded = false;
+    _layout = KeyboardLayout.numpad;
+    _syncNativeMetrics();
+    notifyListeners();
+  }
+
   void openSymbols({bool triggerFeedback = true}) {
     _triggerFeedbackIfNeeded(triggerFeedback, ImeFeedbackType.function);
     _candidatesExpanded = false;
     _layout = KeyboardLayout.symbols1;
+    _syncNativeMetrics();
     notifyListeners();
   }
 
@@ -872,6 +893,7 @@ class ImeController extends ChangeNotifier {
     _layout = _layout == KeyboardLayout.emoji
         ? _primaryLayout()
         : KeyboardLayout.emoji;
+    _syncNativeMetrics();
     notifyListeners();
   }
 
@@ -881,6 +903,7 @@ class ImeController extends ChangeNotifier {
     _layout = _layout == KeyboardLayout.editTools
         ? _primaryLayout()
         : KeyboardLayout.editTools;
+    _syncNativeMetrics();
     notifyListeners();
   }
 
@@ -890,6 +913,7 @@ class ImeController extends ChangeNotifier {
     _layout = _layout == KeyboardLayout.skinPicker
         ? _primaryLayout()
         : KeyboardLayout.skinPicker;
+    _syncNativeMetrics();
     notifyListeners();
   }
 
@@ -899,6 +923,7 @@ class ImeController extends ChangeNotifier {
     _layout = _editor.isNumber
         ? KeyboardLayout.numpad
         : _primaryLayout();
+    _syncNativeMetrics();
     notifyListeners();
   }
 

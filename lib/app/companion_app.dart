@@ -1189,8 +1189,8 @@ class _CompanionHomePageState extends State<CompanionHomePage>
           const _Hairline(),
           _SwitchRow(
             name: 'bottom_clipboard_bar',
-            title: '底部显示粘贴板',
-            subtitle: '在键盘底部左右两侧显示快捷粘贴板按钮',
+            title: '底部双侧剪贴板',
+            subtitle: '开启后可从键盘底部左侧或右侧打开剪贴板',
             value: _settings.bottomClipboardBarEnabled,
             onChanged: (value) => _updateSettings(
               _settings.copyWith(bottomClipboardBarEnabled: value),

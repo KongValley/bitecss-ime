@@ -6,6 +6,7 @@ import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import '../../shared/ime_models.dart';
 import '../../shared/ime_settings.dart';
 import '../controller/ime_controller.dart';
+import '../pinyin/t9.dart';
 import 'candidate_bar.dart';
 import 'clipboard_popup.dart';
 import 'emoji_panel.dart';
@@ -13,7 +14,7 @@ import 'ime_theme.dart';
 import 'key_button.dart';
 import 'skin_panel.dart';
 
-class KeyboardShell extends StatefulWidget {
+class KeyboardShell extends StatelessWidget {
   const KeyboardShell({
     super.key,
     required this.controller,
@@ -22,13 +23,56 @@ class KeyboardShell extends StatefulWidget {
   final ImeController controller;
 
   @override
-  State<KeyboardShell> createState() => _KeyboardShellState();
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (context, _) => _KeyboardSurface(
+        // A pointer, its timers and the floating preview belong to one layout.
+        key: ValueKey((controller, controller.layout, controller.candidatesExpanded)),
+        controller: controller,
+      ),
+    );
+  }
 }
 
-class _KeyboardShellState extends State<KeyboardShell> {
+class _KeyboardSurface extends StatefulWidget {
+  const _KeyboardSurface({super.key, required this.controller});
+
+  final ImeController controller;
+
+  @override
+  State<_KeyboardSurface> createState() => _KeyboardSurfaceState();
+}
+
+class _KeyboardSurfaceState extends State<_KeyboardSurface> {
   final _preview = GlobalKey<_KeyPreviewLayerState>();
+  final _heldPointers = <int>{};
+  late final KeyboardLayout _layout;
   Record? _keyLayout;
   Widget? _keyArea;
+
+  @override
+  void initState() {
+    super.initState();
+    _layout = widget.controller.layout;
+    widget.controller.addListener(_cancelOnLayoutChange);
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_cancelOnLayoutChange);
+    super.dispose();
+  }
+
+  void _cancelOnLayoutChange() {
+    // An up event can arrive after the controller switches languages but
+    // before the next frame unmounts the old keys.
+    if (_layout == widget.controller.layout) return;
+    for (final pointer in _heldPointers) {
+      WidgetsBinding.instance.cancelPointer(pointer);
+    }
+    _heldPointers.clear();
+  }
 
   void _showPreview(
     int pointer,
@@ -44,98 +88,93 @@ class _KeyboardShellState extends State<KeyboardShell> {
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: widget.controller,
-      builder: (context, _) {
-        final controller = widget.controller;
-        final theme = controller.theme;
+    final controller = widget.controller;
+    final theme = controller.theme;
 
-        final showBottomClipboard =
-            controller.settings.bottomClipboardBarEnabled;
-        final bottomBarHeight = showBottomClipboard
-            ? ImeSettings.bottomClipboardBarHeightDp(
-                isLandscape: controller.isLandscape,
-              )
-            : 0.0;
+    final shortcuts = controller.showPinyinShortcuts;
+    final showBottomClipboard = controller.settings.bottomClipboardBarEnabled;
+    final bottomBarHeight = shortcuts || showBottomClipboard
+        ? ImeSettings.bottomClipboardBarHeightDp(
+            isLandscape: controller.isLandscape,
+          )
+        : 0.0;
 
-        return Material(
-          color: theme.backdrop,
-          child: SizedBox(
-            height: controller.keyboardHeightDp,
-            width: double.infinity,
-            child: Stack(
-              clipBehavior: Clip.none,
+    return Material(
+      color: theme.backdrop,
+      child: SizedBox(
+        height: controller.keyboardHeightDp,
+        width: double.infinity,
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            if (theme.backdropPattern.a > 0)
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: CustomPaint(
+                    painter: _PixelBackdropPainter(
+                      dotColor: theme.backdropPattern,
+                    ),
+                  ),
+                ),
+              ),
+            Column(
               children: [
-                if (theme.backdropPattern.a > 0)
-                  Positioned.fill(
-                    child: IgnorePointer(
-                      child: CustomPaint(
-                        painter: _PixelBackdropPainter(
-                          dotColor: theme.backdropPattern,
+                RepaintBoundary(child: CandidateBar(controller: controller)),
+                Expanded(
+                  child: controller.candidatesExpanded &&
+                          controller.isComposing
+                      ? ExpandedCandidateGrid(controller: controller)
+                      : Listener(
+                          onPointerDown: (event) => _heldPointers.add(event.pointer),
+                          onPointerUp: (event) => _heldPointers.remove(event.pointer),
+                          onPointerCancel: (event) => _heldPointers.remove(event.pointer),
+                          child: _buildTypingArea(controller, theme),
                         ),
-                      ),
-                    ),
-                  ),
-                Column(
-                  children: [
-                    RepaintBoundary(child: CandidateBar(controller: controller)),
-                    Expanded(
-                      child: controller.candidatesExpanded &&
-                              controller.isComposing
-                          ? ExpandedCandidateGrid(controller: controller)
-                          : _buildTypingArea(controller, theme),
-                    ),
-                    if (showBottomClipboard)
-                      _BottomClipboardBar(
-                        controller: controller,
-                        theme: theme,
-                        height: bottomBarHeight,
-                      ),
-                  ],
                 ),
-                if (controller.clipboardPopupOpen)
-                  Positioned(
-                    top: 0,
-                    left: 0,
-                    right: 0,
-                    bottom: bottomBarHeight,
-                    child: ClipboardPopup(controller: controller),
+                if (shortcuts)
+                  _PinyinShortcuts(controller: controller, height: bottomBarHeight)
+                else if (showBottomClipboard)
+                  _BottomClipboardBar(
+                    controller: controller,
+                    theme: theme,
+                    height: bottomBarHeight,
                   ),
-                Positioned.fill(
-                  child: IgnorePointer(
-                    child: RepaintBoundary(
-                      child: _KeyPreviewLayer(
-                        key: _preview,
-                        controller: controller,
-                      ),
-                    ),
-                  ),
-                ),
               ],
             ),
-          ),
-        );
-      },
+            if (controller.clipboardPopupOpen)
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                bottom: bottomBarHeight,
+                child: ClipboardPopup(controller: controller),
+              ),
+            Positioned.fill(
+              child: IgnorePointer(
+                child: RepaintBoundary(
+                  child: _KeyPreviewLayer(
+                    key: _preview,
+                    controller: controller,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
   Widget _buildTypingArea(ImeController controller, ImeKeyboardTheme theme) {
-    if (controller.layout != KeyboardLayout.zhQwerty &&
-        controller.layout != KeyboardLayout.zhNineKey &&
-        controller.layout != KeyboardLayout.enQwerty) {
-      _keyLayout = null;
-      _keyArea = null;
+    if (!controller.isPinyinBoard && controller.layout != KeyboardLayout.enQwerty) {
       return _buildKeys(controller, theme);
     }
 
     // Reuse the keys across candidate updates. The T9 rail listens separately.
     final layout = (
-      controller,
-      controller.layout,
       controller.settings,
       theme,
       controller.isLandscape,
-      controller.layout == KeyboardLayout.zhNineKey && controller.isComposing,
       controller.isChineseMode,
       controller.shiftMode,
       controller.editor.imeAction,
@@ -241,6 +280,44 @@ class _KeyboardShellState extends State<KeyboardShell> {
         ),
       KeyboardLayout.skinPicker => SkinPanel(controller: controller),
     };
+  }
+}
+
+class _PinyinShortcuts extends StatelessWidget {
+  const _PinyinShortcuts({required this.controller, required this.height});
+
+  final ImeController controller;
+  final double height;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = controller.theme;
+    return SizedBox(
+      height: height,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            IconButton(
+              tooltip: '选择输入法',
+              color: theme.keyFg,
+              onPressed: controller.showInputMethodPicker,
+              icon: const Icon(Icons.keyboard_alt_outlined, size: 25),
+            ),
+            IconButton(
+              key: const ValueKey('pinyin_clipboard_shortcut'),
+              tooltip: '剪贴板',
+              onPressed: () => controller.toggleClipboardPopup(anchorRight: true),
+              icon: ClipboardStackIcon(
+                size: 26,
+                color: controller.clipboardPopupOpen ? theme.accentKeyBg : theme.keyFg,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }
 
@@ -753,6 +830,71 @@ class _PixelBackdropPainter extends CustomPainter {
   }
 }
 
+BorderRadius _capCorners(ImeKeyboardTheme theme) => theme.isPixel
+    ? BorderRadius.zero
+    : const BorderRadius.all(Radius.circular(4.5));
+
+class _KeyLabel extends StatelessWidget {
+  const _KeyLabel(this.text, {this.size = 17});
+
+  final String text;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Text(
+        text,
+        maxLines: 1,
+        style: TextStyle(fontSize: size, fontWeight: FontWeight.w400, height: 1.1),
+      ),
+    );
+  }
+}
+
+class _PinyinLegend extends StatelessWidget {
+  const _PinyinLegend(this.label, this.hint, {required this.theme, required this.size});
+
+  final String label;
+  final String hint;
+  final ImeKeyboardTheme theme;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 1),
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(hint, style: TextStyle(color: theme.hintFg, fontSize: 11, height: 1)),
+            Text(label, style: TextStyle(fontSize: size, height: 1.1, fontWeight: FontWeight.w400)),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+Widget _backspaceKey(ImeController controller, ImeKeyboardTheme theme, EdgeInsets margin) {
+  return buildImeKey(
+    theme: theme,
+    margin: margin,
+    corners: controller.isPinyinBoard ? _capCorners(theme) : null,
+    kind: ImeKeyKind.function,
+    autoRepeat: true,
+    animateFeedback: controller.settings.keyAnimationEnabled,
+    onPressDown: () => controller.triggerKeyFeedback(ImeFeedbackType.delete),
+    onRepeat: () => controller.triggerKeyFeedback(ImeFeedbackType.delete),
+    onTap: () => controller.onBackspace(triggerFeedback: false),
+    child: Icon(Icons.backspace_outlined, size: controller.isPinyinBoard ? 24 : 20),
+  );
+}
+
 class _QwertyBoard extends StatelessWidget {
   const _QwertyBoard({
     required this.controller,
@@ -766,249 +908,70 @@ class _QwertyBoard extends StatelessWidget {
   final KeyPreviewShowCallback onPreviewShow;
   final ValueChanged<int> onPreviewHide;
 
-  /// Portrait caps use a roomier vertical margin so 26-key caps stay compact
-  /// (~48dp tall in normal height) instead of looking overly tall; landscape
-  /// tightens the vertical margin to preserve touch target height.
-  static const _portraitKeyMargin =
-      EdgeInsets.symmetric(horizontal: 1.4, vertical: 6.0);
-  static const _landscapeKeyMargin =
-      EdgeInsets.symmetric(horizontal: 1.4, vertical: 3.5);
+  static const _letters = ['qwertyuiop', 'asdfghjkl', 'zxcvbnm'];
+  static const _hints = ['1234567890', '~!@/%""*?', '()-_:;、'];
 
-  EdgeInsets get _keyMargin =>
-      controller.isLandscape ? _landscapeKeyMargin : _portraitKeyMargin;
-
-  static const _row1 = [
-    ('q', '1'),
-    ('w', '2'),
-    ('e', '3'),
-    ('r', '4'),
-    ('t', '5'),
-    ('y', '6'),
-    ('u', '7'),
-    ('i', '8'),
-    ('o', '9'),
-    ('p', '0'),
-  ];
-  static const _row2 = ['a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l'];
-  static const _row3 = ['z', 'x', 'c', 'v', 'b', 'n', 'm'];
+  bool get _isZh => controller.layout == KeyboardLayout.zhQwerty;
+  EdgeInsets get _keyMargin => EdgeInsets.symmetric(
+    horizontal: _isZh ? 2.8 : 1.4,
+    vertical: controller.isLandscape ? 3 : 5.3,
+  );
 
   @override
   Widget build(BuildContext context) {
-    final isZh = controller.layout == KeyboardLayout.zhQwerty;
-    final showUpper = controller.shiftMode != ShiftMode.off;
-    final shiftActive = controller.shiftMode != ShiftMode.off;
+    final margin = _keyMargin;
     final animate = controller.settings.keyAnimationEnabled;
-
     return Padding(
-      padding: EdgeInsets.fromLTRB(4, controller.isLandscape ? 2 : 4, 4, 6),
+      padding: _isZh ? const EdgeInsets.symmetric(horizontal: 3) : const EdgeInsets.all(4),
       child: Column(
         children: [
-          Expanded(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                for (final item in _row1)
-                  Expanded(
-                    child: _buildCharKey(
-                      lower: item.$1,
-                      hint: item.$2,
-                      showUpper: showUpper,
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          Expanded(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const Spacer(flex: 5),
-                for (final ch in _row2)
-                  Expanded(
-                    flex: 10,
-                    child: _buildCharKey(lower: ch, showUpper: showUpper),
-                  ),
-                const Spacer(flex: 5),
-              ],
-            ),
-          ),
-          Expanded(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Expanded(
-                  flex: 15,
-                  child: _buildShiftKey(shiftActive),
-                ),
-                for (final ch in _row3)
-                  Expanded(
-                    flex: 10,
-                    child: _buildCharKey(lower: ch, showUpper: showUpper),
-                  ),
-                Expanded(
-                  flex: 15,
-                  child: buildImeKey(
-                    theme: theme,
-                    margin: _keyMargin,
-                    kind: ImeKeyKind.function,
-                    autoRepeat: true,
-                    animateFeedback: animate,
-                    onPressDown: () =>
-                        controller.triggerKeyFeedback(ImeFeedbackType.delete),
-                    onRepeat: () =>
-                        controller.triggerKeyFeedback(ImeFeedbackType.delete),
-                    onTap: () => controller.onBackspace(triggerFeedback: false),
-                    child: const Icon(Icons.backspace_outlined, size: 20),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          Expanded(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Expanded(
-                  flex: 15,
-                  child: buildImeKey(
-                    theme: theme,
-                    margin: _keyMargin,
-                    kind: ImeKeyKind.function,
-                    animateFeedback: animate,
-                    onPressDown: () =>
-                        controller.triggerKeyFeedback(ImeFeedbackType.function),
-                    onTap: () => controller.openSymbols(triggerFeedback: false),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 2),
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text(
-                          '?123',
-                          maxLines: 1,
-                          softWrap: false,
-                          style: TextStyle(
-                            fontSize: theme.isPixel ? 13.5 : 13.5,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-                Expanded(
-                  flex: 10,
-                  child: buildImeKey(
-                    theme: theme,
-                    margin: _keyMargin,
-                    kind: ImeKeyKind.function,
-                    animateFeedback: animate,
-                    previewLabel: isZh ? '，' : ',',
-                    longPressPreviewLabel: isZh ? "'" : null,
-                    onPreviewShow: onPreviewShow,
-                    onPreviewHide: onPreviewHide,
-                    onPressDown: () =>
-                        controller.triggerKeyFeedback(ImeFeedbackType.standard),
-                    onLongPressFeedback: isZh
-                        ? () => controller
-                            .triggerKeyFeedback(ImeFeedbackType.longPress)
-                        : null,
-                    onTap: () => controller.onDirectTextKey(
-                      isZh ? '，' : ',',
-                      triggerFeedback: false,
-                    ),
-                    onLongPress: isZh
-                        ? () => controller.onCharacterKey(
-                              "'",
-                              triggerFeedback: false,
+          for (var row = 0; row < _letters.length; row++)
+            Expanded(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (row == 1) const Spacer(flex: 5),
+                  if (row == 2)
+                    Expanded(
+                      flex: 15,
+                      child: _isZh
+                          ? buildImeKey(
+                              theme: theme,
+                              corners: _capCorners(theme),
+                              kind: ImeKeyKind.function,
+                              margin: margin,
+                              animateFeedback: animate,
+                              onPressDown: () => controller.triggerKeyFeedback(ImeFeedbackType.function),
+                              onTap: () => controller.onCharacterKey("'", triggerFeedback: false),
+                              child: const _KeyLabel('分词', size: 16),
                             )
-                        : null,
-                    child: Padding(
-                      padding: EdgeInsets.only(
-                        left: isZh ? 5 : 0,
-                        bottom: isZh ? 2 : 0,
-                      ),
-                      child: Text(
-                        isZh ? '，' : ',',
-                        style: const TextStyle(fontSize: 18),
-                      ),
+                          : _buildShiftKey(controller.shiftMode != ShiftMode.off),
                     ),
-                  ),
-                ),
-                Expanded(
-                  flex: 10,
-                  child: buildImeKey(
-                    theme: theme,
-                    margin: _keyMargin,
-                    kind: ImeKeyKind.function,
-                    animateFeedback: animate,
-                    onPressDown: () =>
-                        controller.triggerKeyFeedback(ImeFeedbackType.function),
-                    onLongPressFeedback: () => controller
-                        .triggerKeyFeedback(ImeFeedbackType.longPress),
-                    onTap: () => controller.toggleLanguage(triggerFeedback: false),
-                    onLongPress: () => controller.showInputMethodPicker(
-                      triggerFeedback: false,
-                    ),
-                    child: const Icon(Icons.language_rounded, size: 20),
-                  ),
-                ),
-                Expanded(
-                  flex: 39,
-                  child: _SpaceKey(
-                    controller: controller,
-                    theme: theme,
-
-                    margin: _keyMargin,
-                    isZh: isZh,
-                    label: isZh ? '拼音' : 'English',
-                  ),
-                ),
-                Expanded(
-                  flex: 10,
-                  child: buildImeKey(
-                    theme: theme,
-                    margin: _keyMargin,
-                    kind: ImeKeyKind.function,
-                    animateFeedback: animate,
-                    hintLabel: isZh ? '？' : '?',
-                    hintColor: theme.hintFg,
-                    previewLabel: isZh ? '。' : '.',
-                    longPressPreviewLabel: isZh ? '？' : '?',
-                    onPreviewShow: onPreviewShow,
-                    onPreviewHide: onPreviewHide,
-                    onPressDown: () =>
-                        controller.triggerKeyFeedback(ImeFeedbackType.standard),
-                    onLongPressFeedback: () => controller
-                        .triggerKeyFeedback(ImeFeedbackType.longPress),
-                    onTap: () => controller.onDirectTextKey(
-                      isZh ? '。' : '.',
-                      triggerFeedback: false,
-                    ),
-                    onLongPress: () => controller.onDirectTextKey(
-                      isZh ? '？' : '?',
-                      triggerFeedback: false,
-                    ),
-                    child: Padding(
-                      padding: EdgeInsets.only(
-                        left: isZh ? 5 : 0,
-                        bottom: isZh ? 2 : 0,
-                      ),
-                      child: Text(
-                        isZh ? '。' : '.',
-                        style: const TextStyle(fontSize: 18),
+                  for (var i = 0; i < _letters[row].length; i++)
+                    Expanded(
+                      flex: 10,
+                      child: _buildCharKey(
+                        lower: _letters[row][i],
+                        hint: _isZh || row == 0 ? _hints[row][i] : null,
+                        showUpper: _isZh || controller.shiftMode != ShiftMode.off,
                       ),
                     ),
-                  ),
-                ),
-                Expanded(
-                  flex: 16,
-                  child: _EnterActionKey(
-            controller: controller,
-            theme: theme,
-            margin: _keyMargin,
-          ),
-                ),
-              ],
+                  if (row == 1) const Spacer(flex: 5),
+                  if (row == 2)
+                    Expanded(
+                      flex: 15,
+                      child: _backspaceKey(controller, theme, margin),
+                    ),
+                ],
+              ),
+            ),
+          Expanded(
+            child: _BottomKeyRow(
+              controller: controller,
+              theme: theme,
+              margin: margin,
+              onPreviewShow: onPreviewShow,
+              onPreviewHide: onPreviewHide,
             ),
           ),
         ],
@@ -1048,7 +1011,8 @@ class _QwertyBoard extends StatelessWidget {
       margin: _keyMargin,
       kind: ImeKeyKind.normal,
       animateFeedback: controller.settings.keyAnimationEnabled,
-      hintLabel: hint,
+      corners: _isZh ? _capCorners(theme) : null,
+      hintLabel: _isZh ? null : hint,
       hintColor: theme.hintFg,
       previewLabel: label,
       longPressPreviewLabel: hint,
@@ -1066,13 +1030,9 @@ class _QwertyBoard extends StatelessWidget {
       onLongPress: hint == null
           ? null
           : () => controller.onDirectTextKey(hint, triggerFeedback: false),
-      child: Text(
-        label,
-        style: TextStyle(
-          fontSize: theme.isPixel ? 20 : 22,
-          fontWeight: FontWeight.w400,
-        ),
-      ),
+      child: _isZh
+          ? _PinyinLegend(label, hint!, theme: theme, size: 20)
+          : Text(label, style: TextStyle(fontSize: theme.isPixel ? 20 : 22)),
     );
   }
 }
@@ -1209,11 +1169,7 @@ class _ShiftKeyPainter extends CustomPainter {
   }
 }
 
-/// Chinese 9-key (T9) Pinyin board: a left rail (quick punctuation when idle,
-/// selectable Pinyin syllable filter while composing), three digit columns, a
-/// right function column, and a wide space bar on the bottom row. Long-pressing
-/// a digit types the digit itself; the `1` key inserts `'` (`分词`) while
-/// composing and `，`/`。` when idle.
+/// T9 uses the same left column for punctuation and syllable selection.
 class _NineKeyBoard extends StatelessWidget {
   const _NineKeyBoard({
     required this.controller,
@@ -1227,28 +1183,14 @@ class _NineKeyBoard extends StatelessWidget {
   final KeyPreviewShowCallback onPreviewShow;
   final ValueChanged<int> onPreviewHide;
 
-  static const _keyMargin =
-      EdgeInsets.symmetric(horizontal: 2.0, vertical: 4.5);
-
-  /// Extra breathing room separating the left/right side columns from the
-  /// central 3x3 digit grid and space bar (combined gap: 8dp).
-  static const _sectionGap = 4.0;
-
-  static const _digitRows = [
-    [('1', '，。'), ('2', 'ABC'), ('3', 'DEF')],
-    [('4', 'GHI'), ('5', 'JKL'), ('6', 'MNO')],
-    [('7', 'PQRS'), ('8', 'TUV'), ('9', 'WXYZ')],
-  ];
-
+  static const _keyMargin = EdgeInsets.symmetric(horizontal: 2.6, vertical: 3);
   static const _idlePunctuations = ['，', '。', '？', '！'];
 
   @override
   Widget build(BuildContext context) {
     final animate = controller.settings.keyAnimationEnabled;
-    final composing = controller.isComposing;
-
     return Padding(
-      padding: EdgeInsets.fromLTRB(4, controller.isLandscape ? 2 : 4, 4, 6),
+      padding: const EdgeInsets.symmetric(horizontal: 2),
       child: Column(
         children: [
           Expanded(
@@ -1257,7 +1199,7 @@ class _NineKeyBoard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Expanded(
-                  flex: 7,
+                  flex: 16,
                   child: RepaintBoundary(
                     child: ListenableBuilder(
                       listenable: controller,
@@ -1265,91 +1207,45 @@ class _NineKeyBoard extends StatelessWidget {
                     ),
                   ),
                 ),
-                const SizedBox(width: _sectionGap),
-                Expanded(
-                  flex: 27,
-                  child: Column(
-                    children: [
-                      for (final row in _digitRows)
-                        Expanded(
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              for (final key in row)
-                                Expanded(
-                                  child: _digitKey(key.$1, key.$2),
-                                ),
-                            ],
-                          ),
-                        ),
-                    ],
+                for (var col = 0; col < 3; col++)
+                  Expanded(
+                    flex: 23,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (var row = 0; row < 3; row++)
+                          Expanded(child: _digitKey('${row * 3 + col + 1}')),
+                      ],
+                    ),
                   ),
-                ),
-                const SizedBox(width: _sectionGap),
                 Expanded(
-                  flex: 7,
+                  flex: 16,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
+                      Expanded(child: _backspaceKey(controller, theme, _keyMargin)),
                       Expanded(
                         child: buildImeKey(
                           theme: theme,
                           margin: _keyMargin,
+                          corners: _capCorners(theme),
                           kind: ImeKeyKind.function,
-                          autoRepeat: true,
                           animateFeedback: animate,
-                          onPressDown: () => controller
-                              .triggerKeyFeedback(ImeFeedbackType.delete),
-                          onRepeat: () => controller
-                              .triggerKeyFeedback(ImeFeedbackType.delete),
-                          onTap: () =>
-                              controller.onBackspace(triggerFeedback: false),
-                          child: const Icon(Icons.backspace_outlined, size: 20),
+                          onPressDown: () => controller.triggerKeyFeedback(ImeFeedbackType.delete),
+                          onTap: () => controller.clearComposing(triggerFeedback: false),
+                          child: const _KeyLabel('清除', size: 14),
                         ),
                       ),
                       Expanded(
                         child: buildImeKey(
                           theme: theme,
                           margin: _keyMargin,
+                          corners: _capCorners(theme),
                           kind: ImeKeyKind.function,
                           animateFeedback: animate,
-                          onPressDown: composing
-                              ? () => controller
-                                  .triggerKeyFeedback(ImeFeedbackType.delete)
-                              : null,
-                          onTap: () {
-                            if (composing) {
-                              controller.clearComposing(triggerFeedback: false);
-                            }
-                          },
-                          child: Text(
-                            '重输',
-                            style: TextStyle(
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w500,
-                              color: composing
-                                  ? theme.keyFg
-                                  : theme.secondaryFg.withValues(alpha: 0.45),
-                            ),
-                          ),
-                        ),
-                      ),
-                      Expanded(
-                        child: buildImeKey(
-                          theme: theme,
-                          margin: _keyMargin,
-                          kind: ImeKeyKind.function,
-                          animateFeedback: animate,
-                          onPressDown: () => controller
-                              .triggerKeyFeedback(ImeFeedbackType.function),
-                          onLongPressFeedback: () => controller
-                              .triggerKeyFeedback(ImeFeedbackType.longPress),
-                          onTap: () =>
-                              controller.toggleLanguage(triggerFeedback: false),
-                          onLongPress: () => controller.showInputMethodPicker(
-                            triggerFeedback: false,
-                          ),
-                          child: const Icon(Icons.language_rounded, size: 20),
+                          onPressDown: () => controller.triggerKeyFeedback(ImeFeedbackType.standard),
+                          onTap: () => controller.onDirectTextKey('0', triggerFeedback: false),
+                          child: const _KeyLabel('0', size: 19),
                         ),
                       ),
                     ],
@@ -1359,58 +1255,12 @@ class _NineKeyBoard extends StatelessWidget {
             ),
           ),
           Expanded(
-            flex: 1,
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Expanded(
-                  flex: 7,
-                  child: buildImeKey(
-                    theme: theme,
-                    margin: _keyMargin,
-                    kind: ImeKeyKind.function,
-                    animateFeedback: animate,
-                    onPressDown: () =>
-                        controller.triggerKeyFeedback(ImeFeedbackType.function),
-                    onTap: () => controller.openSymbols(triggerFeedback: false),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 2),
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text(
-                          '?123',
-                          maxLines: 1,
-                          softWrap: false,
-                          style: TextStyle(
-                            fontSize: theme.isPixel ? 13.5 : 13.5,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: _sectionGap),
-                Expanded(
-                  flex: 27,
-                  child: _SpaceKey(
-                    controller: controller,
-                    theme: theme,
-                    margin: _keyMargin,
-                    isZh: true,
-                    label: '空格',
-                  ),
-                ),
-                const SizedBox(width: _sectionGap),
-                Expanded(
-                  flex: 7,
-                  child: _EnterActionKey(
-                    controller: controller,
-                    theme: theme,
-                    margin: _keyMargin,
-                  ),
-                ),
-              ],
+            child: _BottomKeyRow(
+              controller: controller,
+              theme: theme,
+              margin: _keyMargin,
+              onPreviewShow: onPreviewShow,
+              onPreviewHide: onPreviewHide,
             ),
           ),
         ],
@@ -1422,14 +1272,14 @@ class _NineKeyBoard extends StatelessWidget {
     final syllables = controller.t9LeadingSyllables;
     final showSyllables = controller.isComposing && syllables.isNotEmpty;
     final locked = controller.t9LockedSyllable;
-    final radius = BorderRadius.circular(theme.keyBorderRadius);
+    final radius = _capCorners(theme);
     final itemRadius = BorderRadius.circular(theme.isPixel ? 0 : 8);
 
     return Padding(
       padding: _keyMargin,
       child: Container(
         decoration: BoxDecoration(
-          color: theme.functionKeyBg,
+          color: theme.keyBg,
           borderRadius: radius,
           border: theme.isPixel
               ? Border.all(
@@ -1437,15 +1287,9 @@ class _NineKeyBoard extends StatelessWidget {
                   width: theme.keyBorderWidth,
                 )
               : null,
-          boxShadow: theme.hardKeyShadow
-              ? [
-                  BoxShadow(
-                    color: theme.keyShadow,
-                    offset: const Offset(0, 2.4),
-                    blurRadius: 0,
-                  ),
-                ]
-              : null,
+          boxShadow: [
+            BoxShadow(color: theme.keyShadow, offset: Offset(0, theme.isPixel ? 2.4 : 1.2)),
+          ],
         ),
         child: Material(
           color: Colors.transparent,
@@ -1516,9 +1360,7 @@ class _NineKeyBoard extends StatelessWidget {
                         Divider(
                           height: 1,
                           thickness: theme.isPixel ? 1.0 : 0.6,
-                          indent: 8,
-                          endIndent: 8,
-                          color: theme.divider,
+                          color: theme.backdrop,
                         ),
                       Expanded(
                         child: InkWell(
@@ -1550,81 +1392,157 @@ class _NineKeyBoard extends StatelessWidget {
     );
   }
 
-  Widget _digitKey(String digit, String letters) {
-    final isOneKey = digit == '1';
-    final composingSeparator = isOneKey && controller.isComposing;
-    final displayLetters = composingSeparator ? '分词' : letters;
-
+  Widget _digitKey(String digit) {
+    final label = digit == '1' ? '分词' : kT9DigitLetters[digit]!;
     return buildImeKey(
       theme: theme,
       margin: _keyMargin,
+      corners: _capCorners(theme),
       kind: ImeKeyKind.normal,
       animateFeedback: controller.settings.keyAnimationEnabled,
-      hintLabel: digit,
-      hintColor: theme.hintFg,
-      hintLeading: true,
-      previewLabel: displayLetters,
-      longPressPreviewLabel: isOneKey ? (composingSeparator ? '1' : '。') : digit,
+      previewLabel: label,
+      longPressPreviewLabel: digit,
       onPreviewShow: onPreviewShow,
       onPreviewHide: onPreviewHide,
-      onPressDown: () =>
-          controller.triggerKeyFeedback(ImeFeedbackType.standard),
-      onLongPressFeedback: () =>
-          controller.triggerKeyFeedback(ImeFeedbackType.longPress),
+      onPressDown: () => controller.triggerKeyFeedback(ImeFeedbackType.standard),
+      onLongPressFeedback: () => controller.triggerKeyFeedback(ImeFeedbackType.longPress),
       onTap: () {
-        if (composingSeparator) {
+        if (digit == '1') {
           controller.onNineKeySeparator(triggerFeedback: false);
-        } else if (isOneKey) {
-          controller.onDirectTextKey('，', triggerFeedback: false);
         } else {
           controller.onNineKeyDigit(digit, triggerFeedback: false);
         }
       },
-      onLongPress: () => controller.onDirectTextKey(
-        isOneKey ? (composingSeparator ? '1' : '。') : digit,
-        triggerFeedback: false,
+      onLongPress: () => controller.onDirectTextKey(digit, triggerFeedback: false),
+      child: _PinyinLegend(label, digit, theme: theme, size: digit == '1' ? 14 : 18.5),
+    );
+  }
+}
+
+class _BottomKeyRow extends StatelessWidget {
+  const _BottomKeyRow({
+    required this.controller,
+    required this.theme,
+    required this.margin,
+    required this.onPreviewShow,
+    required this.onPreviewHide,
+  });
+
+  final ImeController controller;
+  final ImeKeyboardTheme theme;
+  final EdgeInsets margin;
+  final KeyPreviewShowCallback onPreviewShow;
+  final ValueChanged<int> onPreviewHide;
+
+  @override
+  Widget build(BuildContext context) {
+    final zh = controller.isPinyinBoard;
+    final nine = controller.layout == KeyboardLayout.zhNineKey;
+    final corners = zh ? _capCorners(theme) : null;
+    final animate = controller.settings.keyAnimationEnabled;
+    final languageKey = buildImeKey(
+      theme: theme,
+      margin: margin,
+      corners: corners,
+      kind: ImeKeyKind.function,
+      animateFeedback: animate,
+      onPressDown: () => controller.triggerKeyFeedback(ImeFeedbackType.function),
+      onLongPressFeedback: () => controller.triggerKeyFeedback(ImeFeedbackType.longPress),
+      onTap: () => controller.toggleLanguage(triggerFeedback: false),
+      onLongPress: () => controller.showInputMethodPicker(triggerFeedback: false),
+      child: Semantics(
+        label: zh ? '切换到英文' : '切换到中文',
+        excludeSemantics: true,
+        child: const _KeyLabel('中/英', size: 14),
       ),
-      // Full-width punctuation ink sits at the left of its em box, so the
-      // comma / period pair needs a small nudge to look centred.
-      child: composingSeparator
-          ? Text(
-              '分词',
-              style: TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w500,
-                color: theme.accentKeyBg,
-              ),
-            )
-          : isOneKey
-              ? Padding(
-                  padding: const EdgeInsets.only(left: 6),
-                  child: Text(
-                    letters,
-                    style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w500,
-                      color: theme.keyFg,
-                    ),
-                  ),
-                )
-              : Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(
-                      letters,
-                      maxLines: 1,
-                      softWrap: false,
-                      style: TextStyle(
-                        fontSize: theme.isPixel ? 14.5 : 16.5,
-                        fontWeight:
-                            theme.isPixel ? FontWeight.w400 : FontWeight.w500,
-                        letterSpacing: theme.isPixel ? 0.5 : 1.2,
-                        color: theme.keyFg,
-                      ),
-                    ),
-                  ),
-                ),
+    );
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(
+          flex: nine ? 16 : (zh ? 14 : 15),
+          child: buildImeKey(
+            theme: theme,
+            margin: margin,
+            corners: controller.usePinyinToolbar
+                ? corners!.copyWith(bottomLeft: const Radius.circular(24))
+                : corners,
+            kind: ImeKeyKind.function,
+            animateFeedback: animate,
+            onPressDown: () => controller.triggerKeyFeedback(ImeFeedbackType.function),
+            onTap: () => controller.openSymbols(triggerFeedback: false),
+            child: zh ? const _KeyLabel('符') : const _KeyLabel('?123', size: 13.5),
+          ),
+        ),
+        if (zh)
+          Expanded(
+            flex: nine ? 16 : 12,
+            child: buildImeKey(
+              theme: theme,
+              margin: margin,
+              corners: corners,
+              kind: ImeKeyKind.function,
+              animateFeedback: animate,
+              onPressDown: () => controller.triggerKeyFeedback(ImeFeedbackType.function),
+              onTap: () => controller.openNumpad(triggerFeedback: false),
+              child: const _KeyLabel('123', size: 16),
+            ),
+          ),
+        if (!nine) Expanded(flex: 10, child: _punctuation(zh ? '，' : ',')),
+        if (!zh) Expanded(flex: 11, child: languageKey),
+        Expanded(
+          flex: nine ? 37 : (zh ? 27 : 39),
+          child: _SpaceKey(
+            controller: controller,
+            theme: theme,
+            margin: margin,
+            isZh: zh,
+            label: zh ? '空格' : 'English',
+          ),
+        ),
+        if (!nine) Expanded(flex: 10, child: _punctuation(zh ? '。' : '.')),
+        if (zh) Expanded(flex: nine ? 16 : 12, child: languageKey),
+        Expanded(
+          flex: nine || !zh ? 16 : 14,
+          child: _EnterActionKey(controller: controller, theme: theme, margin: margin),
+        ),
+      ],
+    );
+  }
+
+  Widget _punctuation(String text) {
+    final zh = controller.isPinyinBoard;
+    final alternate = switch (text) {
+      '，' => "'",
+      '。' => '？',
+      '.' => '?',
+      _ => null,
+    };
+    return buildImeKey(
+      theme: theme,
+      margin: margin,
+      corners: zh ? _capCorners(theme) : null,
+      kind: zh ? ImeKeyKind.normal : ImeKeyKind.function,
+      animateFeedback: controller.settings.keyAnimationEnabled,
+      previewLabel: text,
+      hintLabel: zh ? null : alternate,
+      longPressPreviewLabel: alternate,
+      onPreviewShow: onPreviewShow,
+      onPreviewHide: onPreviewHide,
+      onPressDown: () => controller.triggerKeyFeedback(ImeFeedbackType.standard),
+      onTap: () => controller.onDirectTextKey(text, triggerFeedback: false),
+      onLongPressFeedback: () => controller.triggerKeyFeedback(ImeFeedbackType.longPress),
+      onLongPress: alternate == null ? null : () {
+        if (alternate == "'") {
+          controller.onCharacterKey(alternate, triggerFeedback: false);
+        } else {
+          controller.onDirectTextKey(alternate, triggerFeedback: false);
+        }
+      },
+      child: Padding(
+        padding: EdgeInsets.only(left: zh ? 6 : 0, bottom: zh ? 3 : 0),
+        child: _KeyLabel(text, size: 18),
+      ),
     );
   }
 }
@@ -1666,6 +1584,7 @@ class _SpaceKeyState extends State<_SpaceKey> {
       kind: ImeKeyKind.normal,
       animateFeedback: controller.settings.keyAnimationEnabled,
       highlighted: _scrubbing,
+      corners: widget.isZh ? _capCorners(theme) : null,
       margin: widget.margin ?? kImeKeyMargin,
       onPressDown: () => controller.triggerKeyFeedback(ImeFeedbackType.space),
       onTap: () => controller.onSpace(triggerFeedback: false),
@@ -1678,7 +1597,9 @@ class _SpaceKeyState extends State<_SpaceKey> {
           _scrubbing = active;
         });
       },
-      child: Row(
+      child: widget.isZh && !_scrubbing
+          ? _KeyLabel(label)
+          : FittedBox(fit: BoxFit.scaleDown, child: Row(
         mainAxisSize: MainAxisSize.min,
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
@@ -1703,7 +1624,7 @@ class _SpaceKeyState extends State<_SpaceKey> {
             color: chevronColor,
           ),
         ],
-      ),
+      )),
     );
   }
 }
@@ -1729,6 +1650,7 @@ class _EnterActionKey extends StatelessWidget {
 
   Widget _buildKey() {
     final action = controller.editor.imeAction;
+    final pinyin = controller.isPinyinBoard;
     final label = controller.isComposing
         ? '确定'
         : (controller.isChineseMode ? action.zhLabel : action.enLabel);
@@ -1744,12 +1666,15 @@ class _EnterActionKey extends StatelessWidget {
 
     return buildImeKey(
       theme: theme,
-      kind: ImeKeyKind.accent,
+      kind: pinyin ? ImeKeyKind.function : ImeKeyKind.accent,
+      corners: controller.usePinyinToolbar
+          ? _capCorners(theme).copyWith(bottomRight: const Radius.circular(24))
+          : null,
       animateFeedback: controller.settings.keyAnimationEnabled,
       margin: margin ?? kImeKeyMargin,
       onPressDown: () => controller.triggerKeyFeedback(ImeFeedbackType.enter),
       onTap: () => controller.onEnter(triggerFeedback: false),
-      child: action.id == 'newline' && !controller.isComposing
+      child: pinyin ? _KeyLabel(label) : action.id == 'newline' && !controller.isComposing
           ? Icon(icon, size: 20)
           : Text(
               label,
@@ -1981,15 +1906,12 @@ class _NumpadBoard extends StatelessWidget {
             ),
           ]),
           _numRow([
-            _funcTextKey(
-              '.',
-              () => controller.onDirectTextKey('.', triggerFeedback: false),
-            ),
+            if (controller.editor.isNumber)
+              _numKey('.')
+            else
+              _funcTextKey('返回', () => controller.returnToPrimaryKeyboard(triggerFeedback: false)),
             _numKey('0'),
-            _funcTextKey(
-              '*',
-              () => controller.onDirectTextKey('*', triggerFeedback: false),
-            ),
+            _numKey(controller.editor.isNumber ? '*' : '.'),
             _EnterActionKey(controller: controller, theme: theme),
           ]),
         ],

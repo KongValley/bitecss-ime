@@ -49,8 +49,109 @@ class CandidateBar extends StatelessWidget {
     if (controller.isComposing) {
       return _ComposingBar(controller: controller, theme: theme);
     }
+    if (controller.usePinyinToolbar) {
+      return _PinyinToolbar(controller: controller);
+    }
     return _IdleToolbar(controller: controller, theme: theme);
   }
+}
+
+class _PinyinToolbar extends StatelessWidget {
+  const _PinyinToolbar({required this.controller});
+
+  final ImeController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = controller.theme;
+    final nine = controller.layout == KeyboardLayout.zhNineKey;
+    final buttons = <Widget>[
+      IconButton(
+        key: const ValueKey('toolbar_settings'),
+        tooltip: controller.isPrivateSession ? '设置（无痕防护中）' : '设置',
+        onPressed: controller.openSettingsFromIme,
+        icon: Badge(
+          isLabelVisible: controller.isPrivateSession,
+          key: controller.isPrivateSession ? const ValueKey('private_session_dot') : null,
+          backgroundColor: theme.accentKeyBg,
+          child: const Icon(Icons.grid_view_rounded, size: 23),
+        ),
+      ),
+      IconButton(
+        key: const ValueKey('toolbar_layout_switch'),
+        tooltip: nine ? '切换到 26 键' : '切换到 9 键',
+        onPressed: controller.toggleLayoutMode,
+        icon: CustomPaint(
+          size: const Size.square(24),
+          painter: _KeyboardGlyph(theme.keyFg),
+        ),
+      ),
+      IconButton(
+        tooltip: '表情',
+        onPressed: controller.openEmojiPanel,
+        icon: const Icon(Icons.emoji_emotions_outlined),
+      ),
+      IconButton(
+        tooltip: '编辑文字',
+        onPressed: controller.openEditTools,
+        icon: const Icon(Icons.edit_rounded),
+      ),
+      IconButton(
+        key: const ValueKey('toolbar_skin'),
+        tooltip: '键盘皮肤',
+        onPressed: controller.openSkinPanel,
+        icon: const Icon(Icons.palette_outlined, size: 23),
+      ),
+      if (controller.isLandscape && !controller.settings.bottomClipboardBarEnabled)
+        IconButton(
+          key: const ValueKey('toolbar_clipboard'),
+          tooltip: '剪贴板',
+          onPressed: () => controller.toggleClipboardPopup(anchorRight: true),
+          icon: ClipboardStackIcon(color: theme.keyFg),
+        ),
+      IconButton(
+        tooltip: '收起键盘',
+        onPressed: controller.hideKeyboard,
+        icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 32),
+      ),
+    ];
+    return SizedBox(
+      height: ImeKeyboardTheme.toolbarHeight,
+      child: IconTheme(
+        data: IconThemeData(color: theme.keyFg, size: 25),
+        child: Row(
+          children: [
+            for (final button in buttons) Expanded(child: Center(child: button)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _KeyboardGlyph extends CustomPainter {
+  const _KeyboardGlyph(this.color);
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()..color = color;
+    const radius = Radius.circular(0.8);
+    for (var row = 0; row < 2; row++) {
+      for (var col = 0; col < 4; col++) {
+        final rect = Rect.fromLTWH(1 + col * 6.0, 4 + row * 6.0, 3.6, 3.6);
+        canvas.drawRRect(RRect.fromRectAndRadius(rect, radius), paint);
+      }
+    }
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(const Rect.fromLTWH(1, 17, 21.6, 3), radius),
+      paint,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_KeyboardGlyph oldDelegate) => oldDelegate.color != color;
 }
 
 class _ComposingBar extends StatelessWidget {
@@ -151,6 +252,7 @@ class _ComposingBar extends StatelessWidget {
                 Padding(
                   padding: const EdgeInsets.only(left: 4),
                   child: _RoundIconButton(
+                    key: const ValueKey('expand_candidates'),
                     icon: controller.candidatesExpanded
                         ? Icons.keyboard_arrow_up_rounded
                         : Icons.keyboard_arrow_down_rounded,
@@ -528,6 +630,7 @@ class _ToolbarButton extends StatelessWidget {
 
 class _RoundIconButton extends StatelessWidget {
   const _RoundIconButton({
+    super.key,
     required this.icon,
     required this.onTap,
     required this.theme,

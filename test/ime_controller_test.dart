@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:android_ime_flutter/ime/bridge/ime_bridge.dart';
 import 'package:android_ime_flutter/ime/controller/ime_controller.dart';
+import 'package:android_ime_flutter/ime/ui/ime_theme.dart';
 import 'package:android_ime_flutter/shared/ime_models.dart';
 import 'package:android_ime_flutter/shared/ime_settings.dart';
 import 'package:flutter/foundation.dart';
@@ -33,12 +34,10 @@ class _FakeImeBridge implements ImeBridge {
   TypingMemoryUpdatedCallback? onTypingMemoryUpdated;
 
   TypingMemorySnapshot storedTypingMemory = const TypingMemorySnapshot();
-  final List<({
-    String pinyinKey,
-    String text,
-    bool isUserPhrase,
-    String? previousText,
-  })> recordedSelections = [];
+  final List<
+    ({String pinyinKey, String text, bool isUserPhrase, String? previousText})
+  >
+  recordedSelections = [];
   final List<String> recordedEmojis = [];
 
   List<ClipboardItem> storedClips = [
@@ -78,7 +77,10 @@ class _FakeImeBridge implements ImeBridge {
   }
 
   @override
-  Future<void> setComposingText(String text, {int newCursorPosition = 1}) async {
+  Future<void> setComposingText(
+    String text, {
+    int newCursorPosition = 1,
+  }) async {
     composingTexts.add(text);
   }
 
@@ -139,7 +141,10 @@ class _FakeImeBridge implements ImeBridge {
   }
 
   @override
-  Future<void> updateSystemBarColor(int colorArgb, {required bool isDark}) async {
+  Future<void> updateSystemBarColor(
+    int colorArgb, {
+    required bool isDark,
+  }) async {
     lastBarColor = colorArgb;
   }
 
@@ -157,9 +162,9 @@ class _FakeImeBridge implements ImeBridge {
   }
 
   ClipboardSnapshot _snapshot() => ClipboardSnapshot(
-        clipboardItems: List.of(storedClips),
-        phrases: List.of(storedPhrases),
-      );
+    clipboardItems: List.of(storedClips),
+    phrases: List.of(storedPhrases),
+  );
 
   @override
   Future<ClipboardSnapshot> getClipboardData() async => _snapshot();
@@ -287,18 +292,21 @@ void main() {
       }
     }
 
-    test('slow commit preserves the next keystroke and delays learning', () async {
-      await typePinyin('nihao');
-      final gate = bridge.pendingCommit = Completer<bool>();
-      final pending = controller.onSpace();
-      expect(bridge.recordedSelections, isEmpty);
-      await typePinyin('m');
-      gate.complete(true);
-      await pending;
-      expect(controller.composingRaw, 'm');
-      expect(bridge.committedTexts, ['你好']);
-      expect(bridge.recordedSelections.single.text, '你好');
-    });
+    test(
+      'slow commit preserves the next keystroke and delays learning',
+      () async {
+        await typePinyin('nihao');
+        final gate = bridge.pendingCommit = Completer<bool>();
+        final pending = controller.onSpace();
+        expect(bridge.recordedSelections, isEmpty);
+        await typePinyin('m');
+        gate.complete(true);
+        await pending;
+        expect(controller.composingRaw, 'm');
+        expect(bridge.committedTexts, ['你好']);
+        expect(bridge.recordedSelections.single.text, '你好');
+      },
+    );
 
     test('old partial commit cannot repopulate a password field', () async {
       await typePinyin('nihaoma');
@@ -307,7 +315,10 @@ void main() {
         controller.candidates.firstWhere((word) => word.text == '你好'),
       );
       bridge.onStartInputView!(
-        const EditorState(isPassword: true), const ImeSettings(), false, false,
+        const EditorState(isPassword: true),
+        const ImeSettings(),
+        false,
+        false,
       );
       gate.complete(true);
       await pending;
@@ -347,30 +358,40 @@ void main() {
       expect(bridge.committedTexts, ['你好！']);
     });
 
-    test('punctuation preserves unmatched letters and T9 switches as pinyin', () async {
-      await typePinyin('nihaoabc');
-      await controller.onDirectTextKey('，');
-      expect(bridge.committedTexts.join(), '你好abc，');
-      await controller.toggleLayoutMode();
-      for (final digit in '64426'.split('')) {
-        await controller.onNineKeyDigit(digit);
-      }
-      await controller.toggleLanguage();
-      expect(bridge.committedTexts.last, 'nihao');
-      bridge.onSettingsChanged!(controller.settings.copyWith(skin: ImeSkin.pixel));
-      expect(controller.layout, KeyboardLayout.enQwerty);
-    });
+    test(
+      'punctuation preserves unmatched letters and T9 switches as pinyin',
+      () async {
+        await typePinyin('nihaoabc');
+        await controller.onDirectTextKey('，');
+        expect(bridge.committedTexts.join(), '你好abc，');
+        await controller.toggleLayoutMode();
+        for (final digit in '64426'.split('')) {
+          await controller.onNineKeyDigit(digit);
+        }
+        await controller.toggleLanguage();
+        expect(bridge.committedTexts.last, 'nihao');
+        bridge.onSettingsChanged!(
+          controller.settings.copyWith(skin: ImeSkin.pixel),
+        );
+        expect(controller.layout, KeyboardLayout.enQwerty);
+      },
+    );
 
     test('private fields isolate previous words and recent emojis', () async {
-      bridge.onTypingMemoryUpdated!(const TypingMemorySnapshot(
-        entries: [
-          TypingMemoryEntry(
-            pinyinKey: "wang'xiao'ming", text: '王小明', count: 10,
-            lastUsed: 1000, isUserPhrase: true,
-          ),
-        ],
-        recentEmojis: ['🚀'],
-      ));
+      bridge.onTypingMemoryUpdated!(
+        const TypingMemorySnapshot(
+          entries: [
+            TypingMemoryEntry(
+              pinyinKey: "wang'xiao'ming",
+              text: '王小明',
+              count: 10,
+              lastUsed: 1000,
+              isUserPhrase: true,
+            ),
+          ],
+          recentEmojis: ['🚀'],
+        ),
+      );
       bridge.onSettingsChanged!(const ImeSettings(incognitoMode: true));
       await typePinyin('wangxiaoming');
       expect(controller.pinyinEngine.memoryEnabled, isFalse);
@@ -395,18 +416,21 @@ void main() {
       expect(controller.isComposing, isFalse);
     });
 
-    test('partial candidate commit leaves remaining Pinyin composing', () async {
-      for (final ch in ['n', 'i', 'h', 'a', 'o', 'm', 'a']) {
-        await controller.onCharacterKey(ch);
-      }
-      final nihao = controller.candidates.firstWhere((c) => c.text == '你好');
-      await controller.selectCandidate(nihao);
+    test(
+      'partial candidate commit leaves remaining Pinyin composing',
+      () async {
+        for (final ch in ['n', 'i', 'h', 'a', 'o', 'm', 'a']) {
+          await controller.onCharacterKey(ch);
+        }
+        final nihao = controller.candidates.firstWhere((c) => c.text == '你好');
+        await controller.selectCandidate(nihao);
 
-      expect(bridge.committedTexts, ['你好']);
-      expect(controller.composingRaw, 'ma');
-      expect(controller.composingDisplay, 'ma');
-      expect(bridge.composingTexts, isEmpty);
-    });
+        expect(bridge.committedTexts, ['你好']);
+        expect(controller.composingRaw, 'ma');
+        expect(controller.composingDisplay, 'ma');
+        expect(bridge.composingTexts, isEmpty);
+      },
+    );
 
     test('inline composing syncs to host when hideComposingText is disabled', () async {
       bridge.onSettingsChanged?.call(
@@ -437,41 +461,47 @@ void main() {
       expect(bridge.enterActions, 1);
     });
 
-    test('Backspace deletes Pinyin buffer first, then surrounding text', () async {
-      await controller.onCharacterKey('n');
-      await controller.onCharacterKey('i');
-      await controller.onBackspace();
-      expect(controller.composingRaw, 'n');
-      expect(bridge.deleteCount, 0);
+    test(
+      'Backspace deletes Pinyin buffer first, then surrounding text',
+      () async {
+        await controller.onCharacterKey('n');
+        await controller.onCharacterKey('i');
+        await controller.onBackspace();
+        expect(controller.composingRaw, 'n');
+        expect(bridge.deleteCount, 0);
 
-      await controller.onBackspace();
-      expect(controller.isComposing, isFalse);
-      // With default anti-leak composing, cancelling draft sends zero host edits.
-      expect(bridge.committedTexts, isEmpty);
-      expect(bridge.deleteCount, 0);
+        await controller.onBackspace();
+        expect(controller.isComposing, isFalse);
+        // With default anti-leak composing, cancelling draft sends zero host edits.
+        expect(bridge.committedTexts, isEmpty);
+        expect(bridge.deleteCount, 0);
 
-      await controller.onBackspace();
-      expect(bridge.deleteCount, 1);
-    });
+        await controller.onBackspace();
+        expect(bridge.deleteCount, 1);
+      },
+    );
 
-    test('English mode supports single Shift and double-tap Caps Lock', () async {
-      await controller.toggleLanguage();
-      expect(controller.layout, KeyboardLayout.enQwerty);
+    test(
+      'English mode supports single Shift and double-tap Caps Lock',
+      () async {
+        await controller.toggleLanguage();
+        expect(controller.layout, KeyboardLayout.enQwerty);
 
-      controller.onShiftPressed();
-      expect(controller.shiftMode, ShiftMode.once);
-      await controller.onCharacterKey('h');
-      expect(bridge.committedTexts.last, 'H');
-      expect(controller.shiftMode, ShiftMode.off);
+        controller.onShiftPressed();
+        expect(controller.shiftMode, ShiftMode.once);
+        await controller.onCharacterKey('h');
+        expect(bridge.committedTexts.last, 'H');
+        expect(controller.shiftMode, ShiftMode.off);
 
-      controller.onShiftPressed();
-      controller.onShiftPressed();
-      expect(controller.shiftMode, ShiftMode.capsLock);
-      await controller.onCharacterKey('i');
-      await controller.onCharacterKey('m');
-      expect(bridge.committedTexts.sublist(1), ['I', 'M']);
-      expect(controller.shiftMode, ShiftMode.capsLock);
-    });
+        controller.onShiftPressed();
+        controller.onShiftPressed();
+        expect(controller.shiftMode, ShiftMode.capsLock);
+        await controller.onCharacterKey('i');
+        await controller.onCharacterKey('m');
+        expect(bridge.committedTexts.sublist(1), ['I', 'M']);
+        expect(controller.shiftMode, ShiftMode.capsLock);
+      },
+    );
 
     test('auto-switches layout for number and password fields and resets on selection change', () async {
       bridge.onStartInputView?.call(
@@ -518,36 +548,39 @@ void main() {
       expect(controller.clipboardItems.single.id, 'c2');
     });
 
-    test('manages clipboard popup anchor, pin, favorite, clear, and paste', () async {
-      await controller.initialize();
-      expect(controller.clipboardItems.length, 2);
-      expect(controller.clipboardItems.first.isUrl, isTrue);
+    test(
+      'manages clipboard popup anchor, pin, favorite, clear, and paste',
+      () async {
+        await controller.initialize();
+        expect(controller.clipboardItems.length, 2);
+        expect(controller.clipboardItems.first.isUrl, isTrue);
 
-      await controller.toggleClipboardPopup(anchorRight: false);
-      expect(controller.clipboardPopupOpen, isTrue);
-      expect(controller.clipboardAnchorRight, isFalse);
+        await controller.toggleClipboardPopup(anchorRight: false);
+        expect(controller.clipboardPopupOpen, isTrue);
+        expect(controller.clipboardAnchorRight, isFalse);
 
-      // Tapping opposite button switches anchor side instead of closing.
-      await controller.toggleClipboardPopup(anchorRight: true);
-      expect(controller.clipboardPopupOpen, isTrue);
-      expect(controller.clipboardAnchorRight, isTrue);
+        // Tapping opposite button switches anchor side instead of closing.
+        await controller.toggleClipboardPopup(anchorRight: true);
+        expect(controller.clipboardPopupOpen, isTrue);
+        expect(controller.clipboardAnchorRight, isTrue);
 
-      // Pin second item -> moves to top and survives first clear.
-      await controller.togglePinClipboardItem('c2');
-      expect(controller.clipboardItems.first.id, 'c2');
-      await controller.clearClipboardHistory();
-      expect(controller.clipboardItems.length, 1);
-      await controller.clearClipboardHistory();
-      expect(controller.clipboardItems.first.id, 'c2');
+        // Pin second item -> moves to top and survives first clear.
+        await controller.togglePinClipboardItem('c2');
+        expect(controller.clipboardItems.first.id, 'c2');
+        await controller.clearClipboardHistory();
+        expect(controller.clipboardItems.length, 1);
+        await controller.clearClipboardHistory();
+        expect(controller.clipboardItems.first.id, 'c2');
 
-      // Save to phrase and commit.
-      await controller.saveLatestClipToPhrase();
-      expect(controller.phrases.first.text, '目前请假同学：刘念、叶克');
+        // Save to phrase and commit.
+        await controller.saveLatestClipToPhrase();
+        expect(controller.phrases.first.text, '目前请假同学：刘念、叶克');
 
-      await controller.commitClipboardEntry('目前请假同学：刘念、叶克');
-      expect(bridge.committedTexts.last, '目前请假同学：刘念、叶克');
-      expect(controller.clipboardPopupOpen, isFalse);
-    });
+        await controller.commitClipboardEntry('目前请假同学：刘念、叶克');
+        expect(bridge.committedTexts.last, '目前请假同学：刘念、叶克');
+        expect(controller.clipboardPopupOpen, isFalse);
+      },
+    );
 
     test('dispatches differentiated feedback types and respects sound/haptic settings', () async {
       await controller.onCharacterKey('a');
@@ -634,49 +667,57 @@ void main() {
       expect(bridge.saveSettingsCalls, 2);
     });
 
-    test('nine-key Enter commits the decoded Pinyin when no candidate matches', () async {
-      await controller.setLayoutMode(ImeLayoutMode.nineKey);
-      await controller.onNineKeyDigit('2');
-      await controller.onNineKeyDigit('3');
-      expect(controller.composingDisplay, 'ce');
-      await controller.onEnter();
-      expect(bridge.committedTexts, ['ce']);
-      expect(bridge.enterActions, 0);
-    });
+    test(
+      'nine-key Enter commits the decoded Pinyin when no candidate matches',
+      () async {
+        await controller.setLayoutMode(ImeLayoutMode.nineKey);
+        await controller.onNineKeyDigit('2');
+        await controller.onNineKeyDigit('3');
+        expect(controller.composingDisplay, 'ce');
+        await controller.onEnter();
+        expect(bridge.committedTexts, ['ce']);
+        expect(bridge.enterActions, 0);
+      },
+    );
 
-    test('nine-key syllable lock, separator, and clearComposing work smoothly', () async {
-      await controller.warmUpPinyinDictionary();
-      await controller.setLayoutMode(ImeLayoutMode.nineKey);
+    test(
+      'nine-key syllable lock, separator, and clearComposing work smoothly',
+      () async {
+        await controller.warmUpPinyinDictionary();
+        await controller.setLayoutMode(ImeLayoutMode.nineKey);
 
-      for (final digit in '3364482'.split('')) {
-        await controller.onNineKeyDigit(digit);
-      }
-      expect(controller.composingDisplay, "feng'hua");
-      expect(controller.candidates.first.text, '奉化');
-      expect(controller.t9LeadingSyllables, containsAll(['feng', 'deng']));
+        for (final digit in '3364482'.split('')) {
+          await controller.onNineKeyDigit(digit);
+        }
+        expect(controller.composingDisplay, "feng'hua");
+        expect(controller.candidates.first.text, '奉化');
+        expect(controller.t9LeadingSyllables, containsAll(['feng', 'deng']));
 
-      // Lock `deng` -> filters out `奉化` and switches display to `deng'hua`.
-      await controller.toggleT9LockedSyllable('deng');
-      expect(controller.t9LockedSyllable, 'deng');
-      expect(controller.composingDisplay, "deng'hua");
-      expect(controller.candidates.any((c) => c.text == '奉化'), isFalse);
+        // Lock `deng` -> filters out `奉化` and switches display to `deng'hua`.
+        await controller.toggleT9LockedSyllable('deng');
+        expect(controller.t9LockedSyllable, 'deng');
+        expect(controller.composingDisplay, "deng'hua");
+        expect(controller.candidates.any((c) => c.text == '奉化'), isFalse);
 
-      // Switch lock to `feng` -> `奉化` returns immediately.
-      await controller.toggleT9LockedSyllable('feng');
-      expect(controller.t9LockedSyllable, 'feng');
-      expect(controller.candidates.first.text, '奉化');
+        // Switch lock to `feng` -> `奉化` returns immediately.
+        await controller.toggleT9LockedSyllable('feng');
+        expect(controller.t9LockedSyllable, 'feng');
+        expect(controller.candidates.first.text, '奉化');
 
-      // Clear composing resets digits and syllable lock.
-      await controller.clearComposing();
-      expect(controller.isComposing, isFalse);
-      expect(controller.t9LockedSyllable, isNull);
-      expect(controller.t9LeadingSyllables, isEmpty);
-    });
+        // Clear composing resets digits and syllable lock.
+        await controller.clearComposing();
+        expect(controller.isComposing, isFalse);
+        expect(controller.t9LockedSyllable, isNull);
+        expect(controller.t9LeadingSyllables, isEmpty);
+      },
+    );
 
     test('portrait sizing and one-hand preferences round trip', () {
       const settings = ImeSettings(
-        handMode: ImeHandMode.right, heightOffset: 12,
-        numberRow: true, expireClipboard: true,
+        handMode: ImeHandMode.right,
+        heightOffset: 12,
+        numberRow: true,
+        expireClipboard: true,
       );
       expect(ImeSettings.fromMap(settings.toMap()), settings);
       expect(settings.keyboardHeightDp(isLandscape: false), 352);
@@ -715,6 +756,7 @@ void main() {
       expect(restored.secureWindowEnabled, isFalse);
       expect(restored.blockAccessibilityScrape, isFalse);
       expect(restored.incognitoMode, isTrue);
+      expect(ImeSettings.fromMap({'skin': 'yahei'}).skin, ImeSkin.yahei);
       expect(
         restored.keyboardHeightDp(isLandscape: false),
         const ImeSettings().keyboardHeightDp(isLandscape: false) + 40,
@@ -725,28 +767,37 @@ void main() {
       );
     });
 
-    test('setSkin and setThemeMode update resolved theme, system bar, and persist', () async {
-      expect(controller.settings.skin, ImeSkin.classic);
-      expect(controller.theme.isPixel, isFalse);
+    test(
+      'setSkin and setThemeMode update resolved theme, system bar, and persist',
+      () async {
+        expect(controller.settings.skin, ImeSkin.classic);
+        expect(controller.theme.isPixel, isFalse);
 
-      await controller.setSkin(ImeSkin.pixel);
-      expect(controller.settings.skin, ImeSkin.pixel);
-      expect(controller.theme.isPixel, isTrue);
-      expect(controller.theme.keyBorderRadius, 0);
-      expect(bridge.savedSettings.skin, ImeSkin.pixel);
-      expect(bridge.lastBarColor, controller.theme.backdrop.toARGB32());
+        await controller.setSkin(ImeSkin.pixel);
+        expect(controller.settings.skin, ImeSkin.pixel);
+        expect(controller.theme.isPixel, isTrue);
+        expect(controller.theme.keyBorderRadius, 0);
+        expect(bridge.savedSettings.skin, ImeSkin.pixel);
+        expect(bridge.lastBarColor, controller.theme.backdrop.toARGB32());
 
-      await controller.setThemeMode(ImeThemeMode.dark);
-      expect(controller.isDarkTheme, isTrue);
-      expect(controller.theme.isPixel, isTrue);
-      expect(bridge.savedSettings.themeMode, ImeThemeMode.dark);
-      expect(bridge.lastBarColor, controller.theme.backdrop.toARGB32());
+        await controller.setThemeMode(ImeThemeMode.dark);
+        expect(controller.isDarkTheme, isTrue);
+        expect(controller.theme.isPixel, isTrue);
+        expect(bridge.savedSettings.themeMode, ImeThemeMode.dark);
+        expect(bridge.lastBarColor, controller.theme.backdrop.toARGB32());
 
-      controller.openSkinPanel();
-      expect(controller.layout, KeyboardLayout.skinPicker);
-      controller.openSkinPanel();
-      expect(controller.layout, KeyboardLayout.zhQwerty);
-    });
+        await controller.setSkin(ImeSkin.yahei);
+        expect(controller.settings.skin, ImeSkin.yahei);
+        expect(controller.theme.keyBorderRadius, 4.5);
+        expect(controller.theme.backdrop, ImeKeyboardTheme.yaheiDark.backdrop);
+        expect(bridge.savedSettings.skin, ImeSkin.yahei);
+
+        controller.openSkinPanel();
+        expect(controller.layout, KeyboardLayout.skinPicker);
+        controller.openSkinPanel();
+        expect(controller.layout, KeyboardLayout.zhQwerty);
+      },
+    );
 
     test('learns multi-step custom phrases, context bigrams, and persists recent emojis', () async {
       // Load pre-existing typing memory on initialize.
@@ -813,10 +864,7 @@ void main() {
       await controller.selectCandidate(
         controller.candidates.firstWhere((c) => c.text == '饭'),
       );
-      expect(
-        bridge.recordedSelections.last.previousText,
-        '吃',
-      );
+      expect(bridge.recordedSelections.last.previousText, '吃');
 
       // Next time after `吃`, `fan` ranks `饭` at #1.
       for (final ch in 'chi'.split('')) {
@@ -863,10 +911,7 @@ void main() {
       // suppresses key preview and composing sync.
       bridge.onStartInputView?.call(
         const EditorState(isPassword: true),
-        const ImeSettings(
-          typingMemoryEnabled: true,
-          hideComposingText: false,
-        ),
+        const ImeSettings(typingMemoryEnabled: true, hideComposingText: false),
         false,
         false,
       );
@@ -879,10 +924,7 @@ void main() {
       // IME_FLAG_NO_PERSONALIZED_LEARNING also enforces private session.
       bridge.onStartInputView?.call(
         const EditorState(noPersonalizedLearning: true),
-        const ImeSettings(
-          typingMemoryEnabled: true,
-          hideComposingText: false,
-        ),
+        const ImeSettings(typingMemoryEnabled: true, hideComposingText: false),
         false,
         false,
       );

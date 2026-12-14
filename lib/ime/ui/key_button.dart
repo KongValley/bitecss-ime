@@ -58,6 +58,7 @@ KeyButton buildImeKey({
   bool animateFeedback = true,
   bool highlighted = false,
   double? borderRadius,
+  BorderRadius? corners,
   EdgeInsetsGeometry margin = kImeKeyMargin,
 }) {
   final background = switch (kind) {
@@ -115,9 +116,9 @@ KeyButton buildImeKey({
     backgroundColor: background,
     pressedColor: pressed,
     foregroundColor: foreground,
-    shadowColor: theme.hardKeyShadow
+    shadowColor: theme.hardKeyShadow || kind == ImeKeyKind.normal || corners != null
         ? theme.keyShadow
-        : (kind == ImeKeyKind.normal ? theme.keyShadow : Colors.transparent),
+        : Colors.transparent,
     borderColor: border,
     pressedBorderColor: pressedBorder,
     borderWidth: theme.keyBorderWidth,
@@ -147,6 +148,7 @@ KeyButton buildImeKey({
     onScrubStateChanged: onScrubStateChanged,
     animateFeedback: animateFeedback,
     borderRadius: resolvedRadius,
+    corners: corners,
     margin: margin,
     pressedScale: theme.hardKeyShadow
         ? 1.0
@@ -184,6 +186,7 @@ class KeyButton extends StatefulWidget {
     this.onScrubStateChanged,
     this.animateFeedback = true,
     this.borderRadius = ImeKeyboardTheme.keyRadius,
+    this.corners,
     this.margin = kImeKeyMargin,
     this.borderColor = Colors.transparent,
     this.pressedBorderColor = Colors.transparent,
@@ -232,6 +235,7 @@ class KeyButton extends StatefulWidget {
   /// Whether scale, vertical sink, and touch glow animations are active.
   final bool animateFeedback;
   final double borderRadius;
+  final BorderRadius? corners;
   final EdgeInsetsGeometry margin;
 
   /// Outline drawn inside the cap.
@@ -319,6 +323,8 @@ class _KeyButtonState extends State<KeyButton> with TickerProviderStateMixin {
 
   @override
   void dispose() {
+    // Flutter may still dispatch the matching up event to a detached listener.
+    _activePointer = null;
     _cancelTimers();
     _pressController.dispose();
     _rippleController.dispose();
@@ -391,7 +397,9 @@ class _KeyButtonState extends State<KeyButton> with TickerProviderStateMixin {
       });
     } else if (widget.onLongPress != null) {
       _longPressTimer = Timer(const Duration(milliseconds: 380), () {
-        if (!mounted || _activePointer == null || _scrubbing) return;
+        if (!mounted || _activePointer != event.pointer || _scrubbing) return;
+        final longPress = widget.onLongPress;
+        if (longPress == null) return;
         _longPressTriggered = true;
         _triggerVisualPulse();
         widget.onLongPressFeedback?.call();
@@ -401,7 +409,7 @@ class _KeyButtonState extends State<KeyButton> with TickerProviderStateMixin {
             isAccent: true,
           );
         }
-        widget.onLongPress!.call();
+        longPress();
       });
     }
   }
@@ -491,10 +499,8 @@ class _KeyButtonState extends State<KeyButton> with TickerProviderStateMixin {
 
   @override
   Widget build(BuildContext context) {
-    final radius = BorderRadius.circular(widget.borderRadius);
-    final innerRadius = BorderRadius.circular(
-      (widget.borderRadius - widget.borderWidth).clamp(0.0, 100.0),
-    );
+    final radius = widget.corners ?? BorderRadius.circular(widget.borderRadius);
+    final innerRadius = radius - BorderRadius.circular(widget.borderWidth);
     final hasBevel = widget.highlightColor.a > 0 || widget.shadeColor.a > 0;
 
     final keyContent = Stack(

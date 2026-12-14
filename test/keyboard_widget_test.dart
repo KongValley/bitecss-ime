@@ -16,7 +16,9 @@ class _WidgetFakeBridge implements ImeBridge {
   final List<String> composingTexts = [];
   final List<ImeFeedbackType> feedbacks = [];
   int moveCursorTotal = 0;
+  double? lastHeightDp;
   int openSettingsCalls = 0;
+  int pickerCalls = 0;
   StartInputViewCallback? _onStartInputView;
   List<ClipboardItem> storedClips = [
     const ClipboardItem(id: 'c1', text: 'https://city-frame.app.work/demo'),
@@ -84,7 +86,9 @@ class _WidgetFakeBridge implements ImeBridge {
   Future<void> hideKeyboard() async {}
 
   @override
-  Future<void> showInputMethodPicker() async {}
+  Future<void> showInputMethodPicker() async {
+    pickerCalls++;
+  }
 
   @override
   Future<void> switchToNextInputMethod() async {}
@@ -100,7 +104,9 @@ class _WidgetFakeBridge implements ImeBridge {
   }
 
   @override
-  Future<void> updateKeyboardHeight(double heightDp) async {}
+  Future<void> updateKeyboardHeight(double heightDp) async {
+    lastHeightDp = heightDp;
+  }
 
   @override
   Future<void> updateSystemBarColor(int colorArgb, {required bool isDark}) async {}
@@ -204,6 +210,131 @@ class _WidgetFakeBridge implements ImeBridge {
 }
 
 void main() {
+  testWidgets('Chinese 26-key and T9 boards use the compact reference layout', (tester) async {
+    final bridge = _WidgetFakeBridge();
+    final controller = ImeController(bridge: bridge);
+    addTearDown(controller.dispose);
+    await controller.initialize();
+    await tester.pumpWidget(MaterialApp(
+      home: Align(child: KeyboardShell(controller: controller)),
+    ));
+    expect(find.byTooltip('选择输入法'), findsOneWidget);
+    expect(find.byTooltip('切换到 9 键'), findsOneWidget);
+    expect(find.text('分词'), findsOneWidget);
+    expect(find.text('符'), findsOneWidget);
+    expect(find.text('123'), findsOneWidget);
+    expect(find.text('空格'), findsOneWidget);
+    expect(controller.keyboardHeightDp, 338);
+    expect(bridge.lastHeightDp, 338);
+
+    await tester.tap(find.byTooltip('切换到 9 键'));
+    await tester.pumpAndSettle();
+    expect(controller.layout, KeyboardLayout.zhNineKey);
+    expect(find.text('ABC'), findsOneWidget);
+    expect(find.text('清除'), findsOneWidget);
+    expect(find.text('0'), findsOneWidget);
+    expect(find.byKey(const ValueKey('pinyin_clipboard_shortcut')), findsOneWidget);
+    expect(controller.keyboardHeightDp, 338);
+    expect(bridge.lastHeightDp, 338);
+
+    await tester.tap(find.text('中/英'));
+    await tester.pumpAndSettle();
+    expect(controller.layout, KeyboardLayout.enQwerty);
+    expect(controller.keyboardHeightDp, 298);
+    expect(bridge.lastHeightDp, 298);
+    expect(find.byTooltip('选择输入法'), findsNothing);
+    await tester.longPress(find.text('中/英'));
+    await tester.pumpAndSettle();
+    expect(bridge.pickerCalls, 1);
+    expect(controller.layout, KeyboardLayout.enQwerty);
+    await tester.tap(find.text('中/英'));
+    await tester.pumpAndSettle();
+    expect(controller.layout, KeyboardLayout.zhNineKey);
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final (held, sameFrame) in [('A', false), ('，', false), ('A', true)]) {
+    testWidgets('language switch cancels held $held (same frame $sameFrame)', (tester) async {
+      final bridge = _WidgetFakeBridge();
+      final controller = ImeController(bridge: bridge);
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(MaterialApp(
+        home: Align(child: KeyboardShell(controller: controller)),
+      ));
+      final finger = await tester.startGesture(
+        tester.getCenter(find.text(held)), pointer: 1,
+      );
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(find.text(held), findsNWidgets(2));
+      await tester.tap(find.text('中/英'), pointer: 2);
+      if (!sameFrame) {
+        await tester.pump();
+        expect(find.text(held), findsNothing);
+        if (held == 'A') await tester.pump(const Duration(milliseconds: 400));
+      }
+      await finger.up();
+      await tester.pumpAndSettle();
+      expect(controller.layout, KeyboardLayout.enQwerty);
+      expect(bridge.committedTexts, isEmpty);
+      expect(bridge.pickerCalls, 0);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('landscape toolbar fits a 320 dp window on both boards', (tester) async {
+    tester.view.physicalSize = const Size(320, 300);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final bridge = _WidgetFakeBridge();
+    final controller = ImeController(bridge: bridge);
+    addTearDown(controller.dispose);
+    bridge._onStartInputView!(const EditorState(), const ImeSettings(), true, true);
+    await tester.pumpWidget(MaterialApp(
+      home: Align(child: KeyboardShell(controller: controller)),
+    ));
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.byTooltip('切换到 9 键'));
+    await tester.pumpAndSettle();
+    expect(controller.layout, KeyboardLayout.zhNineKey);
+    expect(tester.getRect(find.byTooltip('收起键盘')).right, lessThanOrEqualTo(320));
+    expect(find.byTooltip('剪贴板').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('123 accepts decimals and returns to the selected Pinyin board', (tester) async {
+    final bridge = _WidgetFakeBridge();
+    final controller = ImeController(bridge: bridge);
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(MaterialApp(
+      home: Align(child: KeyboardShell(controller: controller)),
+    ));
+    for (final layout in [KeyboardLayout.zhQwerty, KeyboardLayout.zhNineKey]) {
+      if (layout == KeyboardLayout.zhNineKey) {
+        await tester.tap(find.byTooltip('切换到 9 键'));
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.text('123'));
+      await tester.pumpAndSettle();
+      expect(find.text('ABC'), findsNothing);
+      bridge.committedTexts.clear();
+      for (final digit in '3.50'.split('')) {
+        await tester.tap(find.text(digit));
+        await tester.pump();
+      }
+      expect(bridge.committedTexts.join(), '3.50');
+      await tester.tap(find.text('返回'));
+      await tester.pumpAndSettle();
+      expect(controller.layout, layout);
+    }
+    bridge._onStartInputView!(
+      const EditorState(isNumber: true), const ImeSettings(), false, false,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('返回'), findsNothing);
+    expect(find.text('.'), findsOneWidget);
+    expect(find.text('*'), findsOneWidget);
+  });
+
   testWidgets('releasing an earlier finger keeps the held key preview', (tester) async {
     const frame = Duration(microseconds: 8333);
     final controller = ImeController(bridge: _WidgetFakeBridge());
@@ -211,15 +342,15 @@ void main() {
     await tester.pumpWidget(MaterialApp(
       home: Align(child: KeyboardShell(controller: controller)),
     ));
-    final q = await tester.startGesture(tester.getCenter(find.text('q')), pointer: 1);
+    final q = await tester.startGesture(tester.getCenter(find.text('Q')), pointer: 1);
     await tester.pump(frame);
-    final w = await tester.startGesture(tester.getCenter(find.text('w')), pointer: 2);
+    final w = await tester.startGesture(tester.getCenter(find.text('W')), pointer: 2);
     await q.up();
     await tester.pump(frame);
-    expect(find.text('w'), findsNWidgets(2));
+    expect(find.text('W'), findsNWidgets(2));
     await w.up();
     await tester.pumpAndSettle(frame);
-    expect(find.text('w'), findsOneWidget);
+    expect(find.text('W'), findsOneWidget);
     expect(controller.composingRaw, 'qw');
   });
 
@@ -239,7 +370,7 @@ void main() {
     await tester.pumpWidget(MaterialApp(
       home: Align(child: KeyboardShell(controller: controller)),
     ));
-    await tester.tap(find.byIcon(Icons.keyboard_arrow_down_rounded));
+    await tester.tap(find.byKey(const ValueKey('expand_candidates')));
     await tester.pumpAndSettle();
     final panel = find.byType(ExpandedCandidateGrid);
     Finder choice(String text) => find.descendant(of: panel, matching: find.text(text));
@@ -266,12 +397,12 @@ void main() {
     ));
     final toolbar = find.byType(CandidateBar);
     final originalBar = tester.widget(toolbar);
-    final neighbor = find.ancestor(of: find.text('w'), matching: find.byType(KeyButton));
+    final neighbor = find.ancestor(of: find.text('W'), matching: find.byType(KeyButton));
     final originalKey = tester.widget(neighbor);
-    final press = await tester.startGesture(tester.getCenter(find.text('q')));
+    final press = await tester.startGesture(tester.getCenter(find.text('Q')));
     await tester.pump(frame);
     await tester.pump(frame);
-    expect(find.text('q'), findsNWidgets(2));
+    expect(find.text('Q'), findsNWidgets(2));
     expect(tester.widget(toolbar), same(originalBar));
     await press.up();
     await tester.pumpAndSettle(frame);
@@ -297,7 +428,7 @@ void main() {
     ));
     await tester.tap(find.byKey(const ValueKey('digit_5')));
     await tester.pump();
-    await tester.drag(find.text('q'), const Offset(0, -35));
+    await tester.drag(find.text('Q'), const Offset(0, -35));
     await tester.pumpAndSettle();
     expect(bridge.committedTexts, ['5', '1']);
     expect(controller.composingRaw, isEmpty);
@@ -354,9 +485,9 @@ void main() {
     await tester.pump();
 
     // Tap 'n' and 'i' keys via Listener (tap performs pointer down/up).
-    await tester.tap(find.text('n'));
+    await tester.tap(find.text('N'));
     await tester.pump();
-    await tester.tap(find.text('i'));
+    await tester.tap(find.text('I'));
     await tester.pump();
 
     expect(controller.composingDisplay, 'ni');
@@ -368,13 +499,13 @@ void main() {
     expect(controller.isComposing, isFalse);
 
     // Switch to symbols panel and back.
-    await tester.tap(find.text('?123'));
+    await tester.tap(find.text('符'));
     await tester.pump();
     expect(find.text('ABC'), findsOneWidget);
 
     await tester.tap(find.text('ABC'));
     await tester.pump();
-    expect(find.text('拼音'), findsOneWidget);
+    expect(find.text('空格'), findsOneWidget);
 
     // Switch to Emoji panel and select an emoji.
     await tester.tap(find.byIcon(Icons.emoji_emotions_outlined));
@@ -417,28 +548,28 @@ void main() {
       return tester.getSize(button).height;
     }
 
-    final shiftH = keyHeight(find.byKey(const ValueKey('shift_key_icon')));
-    final zH = keyHeight(find.text('z'));
+    final separatorH = keyHeight(find.text('分词'));
+    final zH = keyHeight(find.text('Z'));
     final backspaceH = keyHeight(find.byIcon(Icons.backspace_outlined));
 
-    expect(shiftH, greaterThanOrEqualTo(40));
-    expect(shiftH, closeTo(zH, 0.01));
+    expect(separatorH, greaterThanOrEqualTo(40));
+    expect(separatorH, closeTo(zH, 0.01));
     expect(backspaceH, closeTo(zH, 0.01));
 
-    final symH = keyHeight(find.text('?123'));
+    final symH = keyHeight(find.text('符'));
     final commaH = keyHeight(find.text('，'));
-    final globeH = keyHeight(find.byIcon(Icons.language_rounded));
-    final spaceH = keyHeight(find.text('拼音'));
+    final languageH = keyHeight(find.text('中/英'));
+    final spaceH = keyHeight(find.text('空格'));
     final periodH = keyHeight(find.text('。'));
-    final enterH = keyHeight(find.byIcon(Icons.keyboard_return_rounded));
+    final enterH = keyHeight(find.text('换行'));
 
-    for (final h in [symH, commaH, globeH, spaceH, periodH, enterH]) {
+    for (final h in [symH, commaH, languageH, spaceH, periodH, enterH]) {
       expect(h, closeTo(symH, 0.01));
       expect(h, closeTo(zH, 1.0));
     }
   });
 
-  testWidgets('toolbar clipboard button opens popup with URL icon, tabs, and commits item', (tester) async {
+  testWidgets('Pinyin clipboard shortcut opens popup with URL icon, tabs, and commits item', (tester) async {
     final bridge = _WidgetFakeBridge();
     final controller = ImeController(bridge: bridge);
     await controller.initialize();
@@ -456,7 +587,7 @@ void main() {
     );
     await tester.pump();
 
-    await tester.tap(find.byKey(const ValueKey('toolbar_clipboard')));
+    await tester.tap(find.byKey(const ValueKey('pinyin_clipboard_shortcut')));
     await tester.pump();
 
     expect(find.text('剪贴板'), findsOneWidget);
@@ -501,9 +632,7 @@ void main() {
     await tester.pump();
 
     final layoutSwitch = find.byKey(const ValueKey('toolbar_layout_switch'));
-    await tester.tap(
-      find.descendant(of: layoutSwitch, matching: find.text('9')),
-    );
+    await tester.tap(layoutSwitch);
     await tester.pumpAndSettle();
 
     expect(controller.layout, KeyboardLayout.zhNineKey);
@@ -532,12 +661,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(bridge.committedTexts.last, '2');
 
-    await tester.tap(
-      find.descendant(of: layoutSwitch, matching: find.text('26')),
-    );
+    await tester.tap(layoutSwitch);
     await tester.pumpAndSettle();
     expect(controller.layout, KeyboardLayout.zhQwerty);
-    expect(find.text('q'), findsOneWidget);
+    expect(find.text('Q'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -667,8 +794,8 @@ void main() {
     );
     await tester.pump();
 
-    // Off by default: toolbar icon visible, bottom bar hidden.
-    expect(find.byKey(const ValueKey('toolbar_clipboard')), findsOneWidget);
+    // Pinyin mode uses one clipboard shortcut beside the keyboard switcher.
+    expect(find.byKey(const ValueKey('pinyin_clipboard_shortcut')), findsOneWidget);
     expect(find.byKey(const ValueKey('bottom_clipboard_bar')), findsNothing);
 
     // Enable bottom clipboard bar via settings update.
@@ -680,24 +807,18 @@ void main() {
     );
     await tester.pump();
 
-    expect(find.byKey(const ValueKey('toolbar_clipboard')), findsNothing);
+    expect(find.byKey(const ValueKey('pinyin_clipboard_shortcut')), findsNothing);
     expect(find.byKey(const ValueKey('bottom_clipboard_bar')), findsOneWidget);
-    expect(find.byKey(const ValueKey('bottom_clipboard_left')), findsOneWidget);
-    expect(find.byKey(const ValueKey('bottom_clipboard_right')), findsOneWidget);
-
-    // Tap left bottom button -> opens popup anchored left.
+    expect(bridge.lastHeightDp, 338);
     await tester.tap(find.byKey(const ValueKey('bottom_clipboard_left')));
     await tester.pump();
     expect(controller.clipboardPopupOpen, isTrue);
     expect(controller.clipboardAnchorRight, isFalse);
-
-    // Tap right bottom button -> flips popup anchor to right without closing.
     await tester.tap(find.byKey(const ValueKey('bottom_clipboard_right')));
     await tester.pump();
     expect(controller.clipboardPopupOpen, isTrue);
     expect(controller.clipboardAnchorRight, isTrue);
 
-    // Tap right bottom button again -> closes popup.
     await tester.tap(find.byKey(const ValueKey('bottom_clipboard_right')));
     await tester.pump();
     expect(controller.clipboardPopupOpen, isFalse);
@@ -721,7 +842,7 @@ void main() {
     );
 
     // Press edge keys `q` and `p` and verify preview bubble builds cleanly.
-    for (final keyLabel in ['q', 'p']) {
+    for (final keyLabel in ['Q', 'P']) {
       final gesture = await tester.startGesture(
         tester.getCenter(find.text(keyLabel)),
       );
@@ -763,11 +884,11 @@ void main() {
     await tester.pump();
 
     // 1. Immediate press-down feedback without double-firing on release.
-    final qCenter = tester.getCenter(find.text('q'));
+    final qCenter = tester.getCenter(find.text('Q'));
     final downGesture = await tester.startGesture(qCenter);
     await tester.pump();
     expect(bridge.feedbacks, [ImeFeedbackType.standard]);
-    expect(find.text('q'), findsNWidgets(2));
+    expect(find.text('Q'), findsNWidgets(2));
 
     // Hold to trigger long-press hint '1': bubble switches to '1' and fires longPress feedback.
     await tester.pump(const Duration(milliseconds: 420));
@@ -776,7 +897,7 @@ void main() {
       ImeFeedbackType.longPress,
     ]);
     expect(bridge.committedTexts, ['1']);
-    // '1' appears both as top-right hint and in the floating preview bubble.
+    // '1' appears both as centered hint and in the floating preview bubble.
     expect(find.text('1'), findsNWidgets(2));
 
     await downGesture.up();
@@ -791,7 +912,7 @@ void main() {
     bridge.feedbacks.clear();
     await tester.tap(find.byIcon(Icons.backspace_outlined));
     await tester.pump();
-    await tester.tap(find.byIcon(Icons.keyboard_return_rounded));
+    await tester.tap(find.text('换行'));
     await tester.pumpAndSettle();
     expect(bridge.feedbacks, [
       ImeFeedbackType.delete,
@@ -800,7 +921,7 @@ void main() {
 
     // 3. Horizontal scrub on spacebar shows cursor label and fires cursorTick feedback.
     bridge.feedbacks.clear();
-    final spaceCenter = tester.getCenter(find.text('拼音'));
+    final spaceCenter = tester.getCenter(find.text('空格'));
     final scrubGesture = await tester.startGesture(spaceCenter);
     await tester.pump();
     expect(bridge.feedbacks, [ImeFeedbackType.space]);
@@ -816,11 +937,11 @@ void main() {
 
     await scrubGesture.up();
     await tester.pumpAndSettle();
-    expect(find.text('拼音'), findsOneWidget);
+    expect(find.text('空格'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('toolbar skin panel switches to pixel skin and renders all boards cleanly', (tester) async {
+  testWidgets('toolbar skin panel switches skins and renders all boards cleanly', (tester) async {
     final bridge = _WidgetFakeBridge();
     final controller = ImeController(bridge: bridge);
     await controller.initialize();
@@ -844,6 +965,12 @@ void main() {
     expect(controller.layout, KeyboardLayout.skinPicker);
     expect(find.byKey(const ValueKey('ime_skin_classic')), findsOneWidget);
     expect(find.byKey(const ValueKey('ime_skin_pixel')), findsOneWidget);
+    expect(find.byKey(const ValueKey('ime_skin_yahei')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('ime_skin_yahei')));
+    await tester.pumpAndSettle();
+    expect(controller.settings.skin, ImeSkin.yahei);
+    expect(controller.theme.keyBorderRadius, 4.5);
 
     // Switch to pixel skin and dark theme mode from the skin panel.
     await tester.tap(find.byKey(const ValueKey('ime_skin_pixel')));
@@ -860,14 +987,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.layout, KeyboardLayout.zhQwerty);
 
-    final gesture = await tester.startGesture(tester.getCenter(find.text('n')));
+    final gesture = await tester.startGesture(tester.getCenter(find.text('N')));
     await tester.pump();
-    expect(find.text('n'), findsNWidgets(2));
+    expect(find.text('N'), findsNWidgets(2));
     await gesture.up();
     await tester.pumpAndSettle();
     expect(controller.composingDisplay, 'n');
 
-    await tester.tap(find.text('i'));
+    await tester.tap(find.text('I'));
     await tester.pumpAndSettle();
     expect(find.text('你'), findsOneWidget);
     await tester.tap(find.text('你'));
