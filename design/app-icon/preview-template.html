@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flutter 输入法 · 应用图标预览</title>
+<style>
+  :root {
+    --accent: #2F6FED;
+    --backdrop: #EEF1F6;
+    --surface: #FFFFFF;
+    --surface-muted: #E3E8F0;
+    --text: #111827;
+    --text-secondary: #5B6678;
+    --border: rgba(15, 23, 42, 0.08);
+    --dark: #0E1014;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--backdrop);
+    color: var(--text);
+    font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  }
+  img { display: block; }
+  figure { margin: 0; }
+  figcaption { margin-top: 10px; font-size: 13px; color: var(--text-secondary); }
+  .page { max-width: 1040px; margin: 0 auto; padding: 56px 32px 80px; }
+  header h1 { margin: 0 0 8px; font-size: 30px; line-height: 1.25; letter-spacing: -0.01em; }
+  header p { margin: 0; color: var(--text-secondary); }
+  section { margin-top: 48px; }
+  h2 { margin: 0 0 6px; font-size: 18px; }
+  .hint { margin: 0 0 18px; color: var(--text-secondary); font-size: 13.5px; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 20px; padding: 32px; }
+
+  .hero { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+  .hero .frame { aspect-ratio: 1; border-radius: 16px; overflow: hidden; border: 1px solid var(--border); }
+  .hero .frame img { width: 100%; height: 100%; }
+  .checker {
+    background-color: #FFFFFF;
+    background-image:
+      linear-gradient(45deg, var(--surface-muted) 25%, transparent 25%, transparent 75%, var(--surface-muted) 75%),
+      linear-gradient(45deg, var(--surface-muted) 25%, transparent 25%, transparent 75%, var(--surface-muted) 75%);
+    background-size: 24px 24px;
+    background-position: 0 0, 12px 12px;
+  }
+
+  .sizes { display: grid; gap: 16px; }
+  .size-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 36px; padding: 28px 32px; border-radius: 16px; }
+  .size-row.light { background: #F6F7F9; border: 1px solid var(--border); }
+  .size-row.dark { background: var(--dark); color: #F3F5F9; }
+  .size-row figcaption { margin-top: 8px; font-size: 12px; color: inherit; opacity: 0.65; text-align: center; }
+
+  .adaptive-row { display: grid; grid-template-columns: repeat(4, max-content); gap: 36px 40px; align-items: end; }
+  .zones-wrap { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 24px; }
+  .mask { --s: 132px; display: block; position: relative; width: var(--s); height: var(--s); overflow: hidden; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.18), 0 8px 20px rgba(15, 23, 42, 0.12); }
+  .mask .layers { position: absolute; left: calc(var(--s) * -0.25); top: calc(var(--s) * -0.25); width: calc(var(--s) * 1.5); height: calc(var(--s) * 1.5); background: #FFFFFF; }
+  .mask .layers img { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .mask.circle { border-radius: 50%; }
+  .mask.squircle { border-radius: 30%; }
+  .mask.rounded { border-radius: 18%; }
+  .mask.teardrop { border-radius: 50% 50% 50% 0; }
+  .adaptive-row figcaption { text-align: center; }
+
+  .zones { position: relative; width: 216px; height: 216px; background: #FFFFFF; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+  .zones img { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .zones .zone { position: absolute; pointer-events: none; }
+  .zones .visible { left: 36px; top: 36px; width: 144px; height: 144px; border: 1.5px solid rgba(15, 23, 42, 0.4); }
+  .zones .safe { left: 42px; top: 42px; width: 132px; height: 132px; border: 1.5px dashed var(--accent); border-radius: 50%; }
+  .legend { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; font-size: 13px; color: var(--text-secondary); }
+  .legend i { display: inline-block; width: 20px; height: 0; margin-right: 8px; vertical-align: middle; border-top: 2px solid rgba(15, 23, 42, 0.4); }
+  .legend .safe-key i { border-top: 2px dashed var(--accent); }
+
+  .homes { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  .home { padding: 44px 24px 36px; border-radius: 28px; }
+  .home.day { background: linear-gradient(135deg, #8FB4FF 0%, #C9B8FF 55%, #FFD9C7 100%); }
+  .home.night { background: linear-gradient(135deg, #1B2E52 0%, #2A2140 55%, #3A1F1F 100%); }
+  .home-row { display: flex; justify-content: space-around; gap: 12px; }
+  .app { display: grid; justify-items: center; gap: 8px; }
+  .app .tile, .app .mask { --s: 64px; width: 64px; height: 64px; border-radius: 50%; }
+  .tile.t1 { background: #1F2937; }
+  .tile.t2 { background: #FFFFFF; }
+  .tile.t3 { background: #F6C453; }
+  .app .name { font-size: 12px; color: #FFFFFF; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35); }
+
+  footer { margin-top: 56px; padding-top: 24px; border-top: 1px solid var(--border); font-size: 13px; color: var(--text-secondary); }
+  footer code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12.5px; color: var(--text); }
+  footer ul { margin: 8px 0 0; padding-left: 18px; }
+
+  @media (max-width: 720px) {
+    .hero, .homes { grid-template-columns: 1fr; }
+    .adaptive-row { grid-template-columns: repeat(2, max-content); }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <h1>Flutter 输入法 · 应用图标</h1>
+    <p>3D 键帽「ǎ」· 品牌蓝 #2F6FED · 白色背景层</p>
+  </header>
+
+  <section>
+    <h2>主图与前景层</h2>
+    <p class="hint">左：带背景的主图（传统图标直接由它缩放得到）。右：去背景后的透明键帽，即自适应图标的前景层。</p>
+    <div class="card hero">
+      <figure>
+        <div class="frame"><img src="{{ICON_512}}" alt="带背景的图标主图" width="512" height="512"></div>
+        <figcaption>主图 ime-keycap-icon.jpg</figcaption>
+      </figure>
+      <figure>
+        <div class="frame checker"><img src="{{FOREGROUND_432}}" alt="透明键帽前景层" width="432" height="432"></div>
+        <figcaption>前景层 ic_launcher_foreground.png（缩放到 66% 居中）</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section>
+    <h2>实际尺寸</h2>
+    <p class="hint">下面是项目里各密度的 ic_launcher.png，按 1:1 像素显示，分别放在浅色和深色背景上。</p>
+    <div class="sizes">
+      <div class="size-row light">
+        <figure><img src="{{LEGACY_192}}" width="192" height="192" alt=""><figcaption>xxxhdpi · 192</figcaption></figure>
+        <figure><img src="{{LEGACY_144}}" width="144" height="144" alt=""><figcaption>xxhdpi · 144</figcaption></figure>
+        <figure><img src="{{LEGACY_96}}" width="96" height="96" alt=""><figcaption>xhdpi · 96</figcaption></figure>
+        <figure><img src="{{LEGACY_72}}" width="72" height="72" alt=""><figcaption>hdpi · 72</figcaption></figure>
+        <figure><img src="{{LEGACY_48}}" width="48" height="48" alt=""><figcaption>mdpi · 48</figcaption></figure>
+      </div>
+      <div class="size-row dark">
+        <figure><img src="{{LEGACY_192}}" width="192" height="192" alt=""><figcaption>xxxhdpi · 192</figcaption></figure>
+        <figure><img src="{{LEGACY_144}}" width="144" height="144" alt=""><figcaption>xxhdpi · 144</figcaption></figure>
+        <figure><img src="{{LEGACY_96}}" width="96" height="96" alt=""><figcaption>xhdpi · 96</figcaption></figure>
+        <figure><img src="{{LEGACY_72}}" width="72" height="72" alt=""><figcaption>hdpi · 72</figcaption></figure>
+        <figure><img src="{{LEGACY_48}}" width="48" height="48" alt=""><figcaption>mdpi · 48</figcaption></figure>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>自适应图标</h2>
+    <p class="hint">Android 8.0 及以上使用自适应图标：前景层叠在白色背景层上，再由桌面套用蒙版。超椭圆和水滴形为 CSS 近似。</p>
+    <div class="card adaptive-row">
+      <figure><span class="mask circle"><span class="layers"><img src="{{FOREGROUND_432}}" alt=""></span></span><figcaption>圆形</figcaption></figure>
+      <figure><span class="mask squircle"><span class="layers"><img src="{{FOREGROUND_432}}" alt=""></span></span><figcaption>超椭圆</figcaption></figure>
+      <figure><span class="mask rounded"><span class="layers"><img src="{{FOREGROUND_432}}" alt=""></span></span><figcaption>圆角方形</figcaption></figure>
+      <figure><span class="mask teardrop"><span class="layers"><img src="{{FOREGROUND_432}}" alt=""></span></span><figcaption>水滴形</figcaption></figure>
+      <div class="zones-wrap">
+        <figure>
+          <div class="zones">
+            <img src="{{FOREGROUND_432}}" alt="">
+            <span class="zone visible"></span>
+            <span class="zone safe"></span>
+          </div>
+          <figcaption>108dp 画布与安全区</figcaption>
+        </figure>
+        <ul class="legend">
+          <li><i></i>72dp 可见区域</li>
+          <li class="safe-key"><i></i>66dp 安全区</li>
+          <li>键帽需完整落在安全区内</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>桌面效果</h2>
+    <p class="hint">圆形蒙版下与其它图标的相对大小（示意）。</p>
+    <div class="homes">
+      <div class="home day">
+        <div class="home-row">
+          <div class="app"><span class="tile t1"></span><span class="name">时钟</span></div>
+          <div class="app"><span class="tile t2"></span><span class="name">日历</span></div>
+          <div class="app"><span class="mask circle"><span class="layers"><img src="{{FOREGROUND_432}}" alt="Flutter 输入法图标"></span></span><span class="name">Flutter 输入法</span></div>
+          <div class="app"><span class="tile t3"></span><span class="name">天气</span></div>
+        </div>
+      </div>
+      <div class="home night">
+        <div class="home-row">
+          <div class="app"><span class="tile t1"></span><span class="name">时钟</span></div>
+          <div class="app"><span class="tile t2"></span><span class="name">日历</span></div>
+          <div class="app"><span class="mask circle"><span class="layers"><img src="{{FOREGROUND_432}}" alt="Flutter 输入法图标"></span></span><span class="name">Flutter 输入法</span></div>
+          <div class="app"><span class="tile t3"></span><span class="name">天气</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    文件位置
+    <ul>
+      <li><code>design/app-icon/ime-keycap-icon.jpg</code> 主图</li>
+      <li><code>design/app-icon/ime-keycap-icon-cutout.png</code> 透明键帽</li>
+      <li><code>design/app-icon/icon-512.png</code> 512px PNG</li>
+      <li><code>android/app/src/main/res/mipmap-*/ic_launcher.png</code> 传统图标</li>
+      <li><code>android/app/src/main/res/mipmap-*/ic_launcher_foreground.png</code> 自适应前景层</li>
+      <li><code>android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml</code> 自适应图标定义</li>
+    </ul>
+  </footer>
+</div>
+</body>
+</html>

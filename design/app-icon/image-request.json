@@ -1,0 +1,9 @@
+{
+  "requests": [
+    {
+      "prompt": "3D app icon for a Chinese pinyin keyboard app. One chunky mechanical keyboard keycap in smooth matte blue plastic (#2F6FED) with softly rounded corners, seen from a slightly raised front angle, centered on a plain pure white background that fills the whole square frame edge to edge. On the top face of the keycap is one bold rounded sans-serif lowercase letter in white: 'ǎ', a lowercase a with a small V-shaped tone mark (caron) centered above it. The keycap's widest point spans about 60% of the frame width, leaving even white margins on all sides. Soft studio lighting, a gentle highlight on the top face, and a soft contact shadow beneath the keycap. Clean skeuomorphic 3D render with smooth surfaces. The letter is the only marking, and the background is plain and unadorned.",
+      "aspect_ratio": "1:1",
+      "output_file": "ime-keycap-icon"
+    }
+  ]
+}
