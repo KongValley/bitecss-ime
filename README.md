@@ -10,7 +10,7 @@
 
 <p align="center">
   <strong><a href="https://github.com/KongValley/bitecss-ime/releases/latest/download/app-release.apk">下载 Android 安装包</a></strong>
-  · <a href="https://github.com/KongValley/bitecss-ime/releases/tag/v2.3.0">v2.3.0 更新说明</a>
+  · <a href="https://github.com/KongValley/bitecss-ime/releases/tag/v2.3.1">v2.3.1 更新说明</a>
   · <a href="https://github.com/KongValley/bitecss-ime/releases">历史版本</a>
 </p>
 
@@ -34,24 +34,24 @@
 3. 返回应用，点击「选择输入法」，选中 **bitecss-ime**。
 4. 在「输入测试区」输入 `nihao`，或切换到九宫格后输入 `64426`，按空格即可打出「你好」。
 
-**已安装 GitHub 版 v2.2.0 的用户可以直接覆盖升级。** v2.3.0 使用 Release 模式构建，沿用 v2.2.0 的 Android Debug 签名证书。已在 Android 15 模拟器上验证覆盖升级和键盘布局保留。
+**已安装 GitHub 版 v2.2.0 或 v2.3.0 的用户可以直接覆盖升级。** v2.3.1 使用 Release 模式构建，沿用 v2.2.0 的 Android Debug 签名证书。
 
 如果系统提示签名冲突，请先核对旧包来源。**卸载会清除个人词库、常用语、剪贴板历史和设置。**
 
 <details>
-<summary>核对 v2.3.0 安装包</summary>
+<summary>核对 v2.3.1 安装包</summary>
 
 | 项目 | 值 |
 | --- | --- |
-| [v2.3.0 安装包](https://github.com/KongValley/bitecss-ime/releases/download/v2.3.0/app-release.apk) | `app-release.apk`，约 59.6 MiB |
+| [v2.3.1 安装包](https://github.com/KongValley/bitecss-ime/releases/download/v2.3.1/app-release.apk) | `app-release.apk`，约 62.9 MiB |
 | 应用 ID | `com.example.android_ime_flutter` |
-| 版本 | `2.3.0`，版本代码 `5` |
+| 版本 | `2.3.1`，版本代码 `6` |
 | 支持的架构 | `arm64-v8a`、`armeabi-v7a`、`x86_64` |
 
-在 PowerShell 中进入下载目录，运行 `Get-FileHash .\app-release.apk -Algorithm SHA256`，将结果与下面的 SHA-256 校验值比对。此值仅适用于 v2.3.0。
+在 PowerShell 中进入下载目录，运行 `Get-FileHash .\app-release.apk -Algorithm SHA256`，将结果与下面的 SHA-256 校验值比对。此值仅适用于 v2.3.1。
 
 ```text
-5ab18fbf4f2ddc6f5e0801c22c909db5c11b0f4c53bfd991cbb74f26a869176b
+0037a156e96db91766c4b560667e014d68588eb6b8f8772acbe52c6bed0496e
 ```
 
 </details>
@@ -107,7 +107,7 @@ GitHub 发布的 Release APK 不申请网络权限。**打字偏好学习和剪�
 
 ## 本地开发
 
-项目使用 Flutter 绘制键盘和设置页，Kotlin 实现 Android 输入法服务与本地存储。v2.3.0 使用 Flutter 3.47.6、Dart 3.13.5 和 JDK 21 构建。准备好 Flutter 与 Android SDK 后，在仓库根目录执行以下命令。
+项目使用 Flutter 绘制键盘和设置页，Kotlin 实现 Android 输入法服务与本地存储。v2.3.1 使用 Flutter 3.47.6、Dart 3.13.5 和 JDK 21 构建。准备好 Flutter 与 Android SDK 后，在仓库根目录执行以下命令。
 
 ```powershell
 flutter pub get

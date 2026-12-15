@@ -51,12 +51,27 @@ object ImeFeedbackPlayer {
 
             val profile = profileFor(type, strength)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val amplitude = if (vibrator.hasAmplitudeControl()) {
-                    profile.amplitude.coerceIn(1, 255)
-                } else {
-                    VibrationEffect.DEFAULT_AMPLITUDE
+                val primitive = when (type) {
+                    "cursorTick" -> VibrationEffect.Composition.PRIMITIVE_TICK
+                    else -> VibrationEffect.Composition.PRIMITIVE_CLICK
                 }
-                val effect = VibrationEffect.createOneShot(profile.durationMs, amplitude)
+                val effect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                    vibrator.arePrimitivesSupported(primitive).firstOrNull() == true
+                ) {
+                    VibrationEffect.startComposition()
+                        .addPrimitive(
+                            primitive,
+                            (profile.amplitude / 255f).coerceIn(0.15f, 1f),
+                        )
+                        .compose()
+                } else {
+                    val amplitude = if (vibrator.hasAmplitudeControl()) {
+                        profile.amplitude.coerceIn(1, 255)
+                    } else {
+                        VibrationEffect.DEFAULT_AMPLITUDE
+                    }
+                    VibrationEffect.createOneShot(profile.durationMs, amplitude)
+                }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     val attrs = VibrationAttributes.Builder()
                         .setUsage(VibrationAttributes.USAGE_TOUCH)
