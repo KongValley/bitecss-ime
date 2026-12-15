@@ -1,5 +1,6 @@
 import 'package:android_ime_flutter/ime/bridge/ime_bridge.dart';
 import 'package:android_ime_flutter/ime/controller/ime_controller.dart';
+import 'package:android_ime_flutter/ime/pinyin/anime_game_phrases.dart';
 import 'package:android_ime_flutter/ime/pinyin/pinyin_data.dart';
 import 'package:android_ime_flutter/ime/pinyin/pinyin_engine.dart';
 import 'package:android_ime_flutter/ime/pinyin/pinyin_syllables.dart';
@@ -149,6 +150,30 @@ void main() {
   });
 
   group('中文词库完整性校验 (Dictionary Integrity)', () {
+    test('动漫和游戏词条在两种布局下都能整词输入', () {
+      for (final entry in kAnimeGamePhrases.entries) {
+        final parts = entry.key.split("'");
+        final letters = parts.join();
+        expect(parts.every(kValidPinyinSyllables.contains), isTrue, reason: entry.key);
+        expect(letters.length, lessThanOrEqualTo(64), reason: entry.key);
+        expect(entry.value, isNotEmpty);
+        expect(entry.value, hasLength(entry.value.toSet().length));
+        final qwerty = engine.query(letters);
+        final digits = t9DigitsOf(letters);
+        final nine = engine.decodeT9(digits).candidates;
+        for (final text in entry.value) {
+          expect(text.runes.length, parts.length, reason: text);
+          final full = qwerty.singleWhere((word) => word.text == text);
+          expect(full.pinyinKey, entry.key, reason: text);
+          expect(full.consumedLength, letters.length, reason: text);
+          // Alternative readings such as mi / ni can share one T9 code.
+          final match = nine.singleWhere((word) => word.text == text);
+          expect(match.consumedLength, digits.length, reason: text);
+          expect(t9DigitsOf(match.pinyinKey.replaceAll("'", '')), digits);
+        }
+      }
+    });
+
     test('every Tier-1 phrase key uses valid Pinyin syllables with non-empty words', () {
       for (final entry in kTier1PinyinPhrases.entries) {
         final parts = entry.key.split("'");
@@ -384,8 +409,30 @@ void main() {
   });
 
   group('长句连拼、简拼与切分歧义 (Sentences, Jianpin & Splits)', () {
+    test('游戏同音词遵守选词记忆、无痕模式和手动分词', () async {
+      final local = PinyinEngine();
+      await local.warmUpFullDictionary();
+      final digits = t9DigitsOf('mingchao');
+      expect(local.query('mingchao').first.text, '明朝');
+      final game = local.decodeT9(digits).candidates.singleWhere(
+        (word) => word.text == '鸣潮',
+      );
+      expect(local.recordSelection(game)!.isUserPhrase, isFalse);
+      expect(local.query('mingchao').first.text, '鸣潮');
+      expect(local.decodeT9(digits).candidates.first.text, '鸣潮');
+      local.memoryEnabled = false;
+      expect(local.query('mingchao').first.text, '明朝');
+      expect(local.query("ming'chao").first.text, '鸣潮');
+      expect(local.query("min'gchao").map((c) => c.text), isNot(contains('鸣潮')));
+      final locked = local.decodeT9(digits, lockedSyllable: 'min');
+      expect(locked.candidates.map((c) => c.text), isNot(contains('鸣潮')));
+      expect(local.decodeT9("6464'2426").candidates.first.text, '鸣潮');
+    });
+
     test('composes multi-word sentences in both 9-key and 26-key modes', () {
       const sentences = <({String pinyin, String expected})>[
+        (pinyin: 'wozaizhuifan', expected: '我在追番'),
+        (pinyin: 'wozaiwanyuanshen', expected: '我在玩原神'),
         (pinyin: 'nihaoshijie', expected: '你好世界'),
         (pinyin: 'jintiantianqi', expected: '今天天气'),
         (pinyin: 'zhongguorenmin', expected: '中国人民'),
@@ -513,6 +560,37 @@ void main() {
   });
 
   group('端到端中文输入流程 (Controller E2E)', () {
+    test('动漫、游戏标题支持简拼和长拼音上屏', () async {
+      final bridge = _TestImeBridge();
+      final controller = ImeController(bridge: bridge);
+      addTearDown(controller.dispose);
+      for (final layout in ImeLayoutMode.values) {
+        await controller.setLayoutMode(layout);
+        for (final sample in const {
+          'hyrz': '火影忍者',
+          'wzry': '王者荣耀',
+          'bhxqtd': '崩坏星穹铁道',
+          'zangsongdefulilian': '葬送的芙莉莲',
+          'heishenhuawukong': '黑神话悟空',
+          'jiaocuozhanxian': '交错战线',
+        }.entries) {
+          if (layout == ImeLayoutMode.nineKey) {
+            for (final digit in t9DigitsOf(sample.key).split('')) {
+              await controller.onNineKeyDigit(digit);
+            }
+          } else {
+            for (final letter in sample.key.split('')) {
+              await controller.onCharacterKey(letter);
+            }
+          }
+          expect(controller.candidates.first.text, sample.value, reason: sample.key);
+          await controller.onSpace();
+          expect(bridge.committedTexts.last, sample.value);
+          expect(controller.isComposing, isFalse);
+        }
+      }
+    });
+
     test('9-key char-by-char composition of unlisted name and syllable lock flow', () async {
       final bridge = _TestImeBridge();
       final controller = ImeController(bridge: bridge, pinyinEngine: engine);

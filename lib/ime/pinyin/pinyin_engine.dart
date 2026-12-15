@@ -5,6 +5,7 @@ import 'package:flutter/services.dart' show rootBundle;
 import 'package:pinyin/pinyin.dart';
 
 import '../../shared/ime_models.dart';
+import 'anime_game_phrases.dart';
 import 'character_model.dart';
 import 'pinyin_data.dart';
 import 'pinyin_syllables.dart';
@@ -82,6 +83,10 @@ class PinyinEngine {
 
   static const int maxMemoryEntries = 1000;
   static const int maxBigramEntries = 500;
+
+  // Direct lookup keeps long titles reachable even when the T9 beam drops
+  // their first syllables. Share the read-only indexes across keyboards.
+  static final _topicPhrases = _TopicPhraseIndex(kAnimeGamePhrases);
 
   final Map<String, List<String>> _tier2Chars = {};
   final Map<String, List<String>> _tier2Phrases = {};
@@ -525,6 +530,7 @@ class PinyinEngine {
   }
 
   bool _existsInBuiltInPhrases(String key, String word) {
+    if (kAnimeGamePhrases[key]?.contains(word) ?? false) return true;
     final tier1 = kTier1PinyinPhrases[key];
     if (tier1 != null && tier1.contains(word)) return true;
     final tier2 = _tier2Phrases[key];
@@ -680,8 +686,7 @@ class PinyinEngine {
 
     return _querySegmentations(
       splits,
-      inputLength: normalized.length,
-      letters: normalized,
+      input: normalized,
       maxResults: maxResults,
       contextWord: contextWord,
     );
@@ -766,8 +771,7 @@ class PinyinEngine {
       // `976` -> `为什么`) when the digits cannot form full syllables.
       final jianpinCandidates = effectiveLock == null &&
               !normalized.contains("'") &&
-              normalized.length >= 2 &&
-              normalized.length <= 4
+              normalized.length >= 2
           ? _lookupT9Jianpin(
               normalized,
               maxResults: maxResults,
@@ -786,10 +790,8 @@ class PinyinEngine {
     final primary = segmentations.first;
     final candidates = _querySegmentations(
       segmentations,
-      inputLength: normalized.length,
-      letters: effectiveLock == null && !normalized.contains("'")
-          ? normalized
-          : '',
+      input: normalized,
+      lockedSyllable: effectiveLock,
       t9: true,
       maxResults: maxResults,
       contextWord: contextWord,
@@ -829,16 +831,8 @@ class PinyinEngine {
     final exact = <String, PinyinSegmentResult>{};
     for (final entry in matches) {
       if (lock != null && entry.syllables.first != lock) continue;
-      final ends = <int>[];
-      var start = 0;
-      for (final syllable in entry.syllables) {
-        final end = start + syllable.length;
-        // Explicit separators must coincide with a syllable boundary.
-        if (raw.substring(start, end).contains("'")) break;
-        ends.add(end);
-        start = _t9SkipSeparators(raw, end);
-      }
-      if (start != raw.length) continue;
+      final ends = entry.matchBoundaries(raw);
+      if (ends == null) continue;
       exact[entry.key] = PinyinSegmentResult(
         syllables: entry.syllables,
         endIndices: ends,
@@ -882,8 +876,8 @@ class PinyinEngine {
   }) {
     final userEntries = memoryEnabled ? _userT9InitialPhraseIndex[digits] : null;
     final builtInEntries = _t9InitialPhraseIndex[digits];
-    if ((userEntries == null || userEntries.isEmpty) &&
-        (builtInEntries == null || builtInEntries.isEmpty)) {
+    final topicEntries = _topicPhrases.initials[digits];
+    if (userEntries == null && builtInEntries == null && topicEntries == null) {
       return const [];
     }
     final results = <PinyinCandidate>[];
@@ -913,6 +907,7 @@ class PinyinEngine {
 
     collect(userEntries);
     collect(builtInEntries);
+    collect(topicEntries);
     return results;
   }
 
@@ -1160,12 +1155,15 @@ class PinyinEngine {
 
   List<PinyinCandidate> _querySegmentations(
     List<PinyinSegmentResult> segmentations, {
-    required int inputLength,
-    required String letters,
+    required String input,
+    String? lockedSyllable,
     bool t9 = false,
     int maxResults = 60,
     String? contextWord,
   }) {
+    final inputLength = input.length;
+    final separated = input.contains("'");
+    final letters = t9 && (lockedSyllable != null || separated) ? '' : input;
     final results = <PinyinCandidate>[];
     final seenTexts = <String>{};
 
@@ -1179,6 +1177,31 @@ class PinyinEngine {
     final primary = segmentations.first;
     final primarySyllableCount = primary.syllables.length;
     var hasTier1ExactMatch = false;
+
+    void addFullPhrase(String key, String text) {
+      addCandidate(PinyinCandidate(
+        text: text,
+        consumedLength: inputLength,
+        pinyinKey: key,
+        isPhrase: true,
+      ));
+    }
+
+    void addPhraseMatches(Iterable<_PhraseEntry>? entries) {
+      if (entries == null) return;
+      for (final entry in entries) {
+        for (final word in _sortByFrequency(
+          entry.key,
+          entry.words,
+          contextWord: contextWord,
+        )) {
+          addFullPhrase(entry.key, word);
+        }
+      }
+    }
+
+    final exactTopics = _topicPhrases.match(input, lockedSyllable);
+    final decoder = letters.isEmpty || separated ? null : _decoder;
 
     // 1. Exact full-input phrase matches across valid segmentations.
     if (t9) {
@@ -1222,23 +1245,15 @@ class PinyinEngine {
           unique,
           contextWord: contextWord,
         ).take(8)) {
-          addCandidate(
-            PinyinCandidate(
-              text: word,
-              consumedLength: inputLength,
-              pinyinKey: seg.key,
-              isPhrase: true,
-            ),
-          );
+          addFullPhrase(seg.key, word);
         }
       }
-      // 1b. For 3-4 digit T9 inputs with no Tier-1 full phrase and >=2
-      // syllables (e.g. `293` `bzd` -> `不知道`, `698` `mwt` -> `没问题`),
-      // surface curated T9 jianpin phrases ahead of obscure Tier-2 entries.
+      // Full spellings take priority over T9 abbreviations. Avoid competing
+      // with a single syllable (e.g. 64 should still start with 你).
       if (!hasTier1ExactMatch &&
+          exactTopics == null &&
           primarySyllableCount >= 2 &&
-          letters.length >= 3 &&
-          letters.length <= 4) {
+          letters.length >= 3) {
         for (final candidate in _lookupT9Jianpin(
           letters,
           maxResults: 8,
@@ -1247,50 +1262,66 @@ class PinyinEngine {
           addCandidate(candidate);
         }
       }
-      // 1c. Tier-2 fallback phrases only for segmentations no more fragmented
-      // than the primary split (so e.g. `e'e` never outranks 1-syllable `de`).
-      for (final seg in segmentations) {
-        if (seg.hasTrailingPartial || seg.hasUnrecognizedTail) continue;
-        if (seg.syllables.length > primarySyllableCount) continue;
-        for (final word in _t9RankedTier2Phrases(
-          seg.key,
-          contextWord: contextWord,
-        )) {
-          addCandidate(
-            PinyinCandidate(
-              text: word,
-              consumedLength: inputLength,
-              pinyinKey: seg.key,
-              isPhrase: true,
-            ),
-          );
-        }
-      }
     } else {
       for (final seg in segmentations) {
         if (seg.hasTrailingPartial || seg.hasUnrecognizedTail) continue;
-        final words = _lookupExactPhrases(seg.key);
+        final words = _lookupExactPhrases(
+          seg.key,
+          includeFallback: exactTopics == null,
+        );
         if (words.isEmpty) continue;
         for (final word in _sortByFrequency(
           seg.key,
           words,
           contextWord: contextWord,
         )) {
-          addCandidate(
-            PinyinCandidate(
-              text: word,
-              consumedLength: inputLength,
-              pinyinKey: seg.key,
-              isPhrase: true,
-            ),
-          );
+          addFullPhrase(seg.key, word);
         }
       }
     }
 
-    final decoder = letters.isEmpty || letters.contains("'") ? null : _decoder;
+    if (exactTopics != null) {
+      // Preserve frequent homophones (关于 / 关羽) ahead of rare fallback
+      // readings, while still promoting the user's own selection.
+      final common = exactTopics.first.syllables.length == 2 && decoder != null
+          ? decoder.phrases(letters, nineKey: t9).toList()
+          : const <ScoredSentence>[];
+      final matches = <String, String>{
+        for (final word in common.take(2)) word.text: word.key,
+        for (final entry in exactTopics)
+          for (final text in entry.words) text: entry.key,
+        for (final word in common.skip(2)) word.text: word.key,
+      };
+      for (final text in _sortByFrequency(
+        exactTopics.first.key,
+        matches.keys.toList(),
+        contextWord: contextWord,
+        keysByText: matches,
+      )) {
+        addFullPhrase(matches[text]!, text);
+      }
+    }
+
+    // Limit T9 fallbacks to splits no more fragmented than the primary one.
+    if (t9 || exactTopics != null) {
+      for (final seg in segmentations) {
+        if (seg.hasTrailingPartial || seg.hasUnrecognizedTail) continue;
+        if (t9 && seg.syllables.length > primarySyllableCount) continue;
+        final words = t9
+            ? _t9RankedTier2Phrases(seg.key, contextWord: contextWord)
+            : _sortByFrequency(
+                seg.key,
+                _tier2Phrases[seg.key] ?? const [],
+                contextWord: contextWord,
+              );
+        for (final word in words) {
+          addFullPhrase(seg.key, word);
+        }
+      }
+    }
     var hasSentences = false;
     if (decoder != null &&
+        exactTopics == null &&
         !hasTier1ExactMatch &&
         !kTier1PinyinPhrases.containsKey(primary.key) &&
         !_hasUserPhraseForKey(primary.key) &&
@@ -1336,7 +1367,8 @@ class PinyinEngine {
       }
     }
     if (t9) {
-      if (!hasTier1ExactMatch &&
+      if (exactTopics == null &&
+          !hasTier1ExactMatch &&
           (!hasSentences || (memoryEnabled && _userPhrasesByKey.isNotEmpty)) &&
           primarySyllableCount >= 2 &&
           !primary.hasTrailingPartial &&
@@ -1376,7 +1408,8 @@ class PinyinEngine {
           }
         }
       }
-    } else if (!kTier1PinyinPhrases.containsKey(primary.key) &&
+    } else if (exactTopics == null &&
+        !kTier1PinyinPhrases.containsKey(primary.key) &&
         !_hasUserPhraseForKey(primary.key) &&
         primary.syllables.length >= 2 &&
         !primary.hasTrailingPartial &&
@@ -1424,51 +1457,11 @@ class PinyinEngine {
     // 4. Initial-letter abbreviation matches (简拼, e.g. `nh` -> `你好`, `zg` -> `中国`).
     if (!t9 &&
         letters.length >= 2 &&
-        letters.length <= 6 &&
         !letters.contains("'") &&
         !kValidPinyinSyllables.contains(letters)) {
-      if (memoryEnabled) {
-        final userInitialEntries = _userInitialPhraseIndex[letters];
-        if (userInitialEntries != null) {
-          for (final entry in userInitialEntries) {
-            for (final word in _sortByFrequency(
-              entry.key,
-              entry.words,
-              contextWord: contextWord,
-            )) {
-              addCandidate(
-                PinyinCandidate(
-                  text: word,
-                  consumedLength: inputLength,
-                  pinyinKey: entry.key,
-                  isPhrase: true,
-                ),
-              );
-            }
-          }
-        }
-      }
-      if (letters.length <= 4) {
-        final initialEntries = _initialPhraseIndex[letters];
-        if (initialEntries != null) {
-          for (final entry in initialEntries) {
-            for (final word in _sortByFrequency(
-              entry.key,
-              entry.words,
-              contextWord: contextWord,
-            )) {
-              addCandidate(
-                PinyinCandidate(
-                  text: word,
-                  consumedLength: inputLength,
-                  pinyinKey: entry.key,
-                  isPhrase: true,
-                ),
-              );
-            }
-          }
-        }
-      }
+      if (memoryEnabled) addPhraseMatches(_userInitialPhraseIndex[letters]);
+      if (letters.length <= 4) addPhraseMatches(_initialPhraseIndex[letters]);
+      addPhraseMatches(_topicPhrases.initials[letters]);
     }
 
     if (!t9 && letters.length >= 3 && !letters.contains("'") &&
@@ -1850,10 +1843,10 @@ class PinyinEngine {
     return results;
   }
 
-  List<String> _lookupExactPhrases(String key) {
+  List<String> _lookupExactPhrases(String key, {required bool includeFallback}) {
     final user = memoryEnabled ? _userPhrasesByKey[key] : null;
     final t1 = kTier1PinyinPhrases[key];
-    final t2 = _tier2Phrases[key];
+    final t2 = includeFallback ? _tier2Phrases[key] : null;
     if (user == null && t1 == null && t2 == null) return const [];
     if (user == null && t2 == null) return t1!;
     if (user == null && t1 == null) return t2!;
@@ -2070,23 +2063,25 @@ class PinyinEngine {
     String key,
     List<String> items, {
     String? contextWord,
+    Map<String, String>? keysByText,
   }) {
     if (!_hasActiveMemory || items.length <= 1) return items;
-    final hasAnyBoost = items.any(
-      (item) => _candidateMemoryScore(key, item, contextWord: contextWord) > 0,
+    int score(String text) => _candidateMemoryScore(
+      keysByText?[text] ?? key, text, contextWord: contextWord,
     );
-    if (!hasAnyBoost) return items;
+    int lastUsed(String text) => _candidateLastUsed(
+      keysByText?[text] ?? key, text, contextWord: contextWord,
+    );
+    if (!items.any((item) => score(item) > 0)) return items;
 
     final indexed = items.asMap().entries.toList();
     indexed.sort((a, b) {
-      final scoreA =
-          _candidateMemoryScore(key, a.value, contextWord: contextWord);
-      final scoreB =
-          _candidateMemoryScore(key, b.value, contextWord: contextWord);
+      final scoreA = score(a.value);
+      final scoreB = score(b.value);
       if (scoreA != scoreB) return scoreB.compareTo(scoreA);
       if (scoreA > 0) {
-        final tsA = _candidateLastUsed(key, a.value, contextWord: contextWord);
-        final tsB = _candidateLastUsed(key, b.value, contextWord: contextWord);
+        final tsA = lastUsed(a.value);
+        final tsB = lastUsed(b.value);
         if (tsA != tsB) return tsB.compareTo(tsA);
       }
       return a.key.compareTo(b.key);
@@ -2105,6 +2100,57 @@ class _PhraseEntry {
   final String key;
   final List<String> syllables;
   final List<String> words;
+
+  // The index already matched the input without separators. Any explicit
+  // separator must fall between syllables, including after a locked reading.
+  List<int>? matchBoundaries(String raw) {
+    final ends = <int>[];
+    var start = 0;
+    for (final syllable in syllables) {
+      final end = start + syllable.length;
+      if (end > raw.length || raw.substring(start, end).contains("'")) {
+        return null;
+      }
+      ends.add(end);
+      start = PinyinEngine._t9SkipSeparators(raw, end);
+    }
+    return start == raw.length ? ends : null;
+  }
+}
+
+class _TopicPhraseIndex {
+  final full = <String, List<_PhraseEntry>>{};
+  final initials = <String, List<_PhraseEntry>>{};
+
+  List<_PhraseEntry>? match(String input, String? lock) {
+    final separated = input.contains("'");
+    final entries = full[separated ? input.replaceAll("'", '') : input];
+    if (entries == null || (!separated && lock == null)) return entries;
+    final valid = [
+      for (final entry in entries)
+        if ((lock == null || entry.syllables.first == lock) &&
+            (!separated || entry.matchBoundaries(input) != null))
+          entry,
+    ];
+    return valid.isEmpty ? null : valid;
+  }
+
+  _TopicPhraseIndex(Map<String, List<String>> phrases) {
+    for (final phrase in phrases.entries) {
+      final parts = phrase.key.split("'");
+      final entry = _PhraseEntry(
+        key: phrase.key,
+        syllables: parts,
+        words: phrase.value,
+      );
+      final spelling = parts.join();
+      (full[spelling] ??= []).add(entry);
+      (full[t9DigitsOf(spelling)] ??= []).add(entry);
+      final short = parts.map((part) => part[0]).join();
+      (initials[short] ??= []).add(entry);
+      if (short.length >= 3) (initials[t9DigitsOf(short)] ??= []).add(entry);
+    }
+  }
 }
 
 class _PhraseScores {

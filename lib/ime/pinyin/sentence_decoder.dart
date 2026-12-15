@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'anime_game_phrases.dart';
 import 'character_model.dart';
 import 'pinyin_data.dart';
 import 't9.dart';
@@ -18,7 +19,10 @@ class SentenceDecoder {
   int _maxLength = 0;
 
   SentenceDecoder(List<int> compressed, this._model) {
-    final curated = {for (final words in kTier1PinyinPhrases.values) ...words};
+    final curated = {
+      for (final words in kTier1PinyinPhrases.values) ...words,
+      for (final words in kAnimeGamePhrases.values) ...words,
+    };
     final metadata = <String, ({int count, String tag})>{};
     final data = utf8.decode(gzip.decode(compressed));
     for (final line in const LineSplitter().convert(data)) {
@@ -53,6 +57,17 @@ class SentenceDecoder {
         final frequency = max(info?.count ?? 0, 2400);
         final score = log(frequency) - 14.4 - 0.5 * word.$1;
         _index(entry.key, word.$2, score, info?.tag ?? '');
+      }
+    }
+    for (final entry in kAnimeGamePhrases.entries) {
+      for (final text in entry.value) {
+        final info = metadata[text];
+        // Short names often share a reading with everyday words. Retain
+        // corpus frequencies and give longer, distinctive titles more weight.
+        final score = text.length == 2
+            ? log(info?.count ?? 400) - 16.0
+            : log(max(info?.count ?? 0, 2400)) - 14.4;
+        _index(entry.key, text, score, info?.tag ?? 'n');
       }
     }
     for (final dictionary in [_letters, _digits]) {
