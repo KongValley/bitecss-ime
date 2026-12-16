@@ -64,6 +64,74 @@ void main() {
       expect(engine.query('srf').any((c) => c.text == '输入法'), isTrue);
     });
 
+    test('offers and locks T9 initials when a spelling also looks like Pinyin', () async {
+      await engine.warmUpFullDictionary();
+      final result = engine.decodeT9('27');
+      expect(result.leadingSyllables, containsAll(['a', 'b', 'c']));
+      expect(result.candidates.map((item) => item.text), contains('测试'));
+      expect(engine.decodeT9('64').candidates.first.text, '你');
+      expect(engine.decodeT9('64', lockedSyllable: "n'h").candidates.first.text, '你好');
+      expect(engine.decodeT9('64426').candidates.first.text, '你好');
+
+      final first = engine.decodeT9('27', lockedSyllable: 'c');
+      expect(first.lockedKey, 'c');
+      expect(first.nextSyllables, contains('s'));
+      expect(first.candidates.map((item) => item.text), contains('测试'));
+
+      final complete = engine.decodeT9('27', lockedSyllable: "c's");
+      expect(complete.lockedKey, "c's");
+      expect(complete.candidates.map((item) => item.text), containsAll(['城市', '测试', '超市']));
+      for (final candidate in complete.candidates) {
+        expect(candidate.consumedLength, 2);
+        expect(candidate.pinyinKey, matches(RegExp("^c[a-z]*'s")));
+      }
+      expect(engine.decodeT9('27', maxResults: 1).candidates, hasLength(1));
+    });
+
+    test('T9 initials preserve vowel alternatives, names and separators', () {
+      for (final sample in const {
+        'aq': '安全',
+        'oe': '偶尔',
+        'eq': '而且',
+        'ecy': '二次元',
+        'mh': '漫画',
+        'dm': '动漫',
+        'srf': '输入法',
+      }.entries) {
+        final digits = t9DigitsOf(sample.key);
+        for (final raw in [digits, digits.split('').join("'")]) {
+          var result = engine.decodeT9(raw);
+          var options = result.leadingSyllables;
+          final selected = <String>[];
+          for (final initial in sample.key.split('')) {
+            expect(options, contains(initial), reason: sample.key);
+            selected.add(initial);
+            result = engine.decodeT9(raw, lockedSyllable: selected.join("'"));
+            expect(result.lockedKey, selected.join("'"));
+            options = result.nextSyllables;
+          }
+          final word = result.candidates.firstWhere((c) => c.text == sample.value);
+          expect(word.consumedLength, raw.length);
+        }
+      }
+    });
+
+    test('long personal T9 initials follow typing memory settings', () {
+      const key = "zhang'xiao'ming'lao'shi";
+      const text = '张晓明老师';
+      engine.recordUserPhrase(key, text);
+      final digits = t9DigitsOf('zxmls');
+      List<String> choices() => engine
+          .decodeT9(digits, lockedSyllable: "z'x'm'l's")
+          .candidates.map((c) => c.text).toList();
+      expect(choices(), contains(text));
+      engine.memoryEnabled = false;
+      expect(choices(), isNot(contains(text)));
+      engine.memoryEnabled = true;
+      engine.removeMemoryEntry(key, text);
+      expect(choices(), isNot(contains(text)));
+    });
+
     test('mixed initials, adjacent typos and retroflex variants keep full consumption', () {
       for (final entry in {'shurf': '输入法', 'nihoa': '你好', 'zongguo': '中国'}.entries) {
         final word = engine.query(entry.key).firstWhere((item) => item.text == entry.value);
@@ -197,6 +265,39 @@ void main() {
       final locked = engine.decodeT9(digits, lockedSyllable: 'deng');
       expect(locked.candidates.first.text, '邓洛');
       expect(locked.candidates.map((item) => item.text), isNot(contains('冯洛')));
+    });
+
+    test('T9 keeps matching sentences and prefixes across reading locks', () async {
+      await engine.warmUpFullDictionary();
+      const key = "tuan'dui'fa'bu'le'xin'de'ban'ben";
+      final parts = key.split("'");
+      final digits = parts.map(t9DigitsOf).toList();
+      for (final input in [digits.join(), digits.join("'")]) {
+        for (var count = 1; count <= parts.length; count++) {
+          final lock = parts.take(count).join("'");
+          final result = engine.decodeT9(input, lockedSyllable: lock);
+          final sentence = result.candidates.firstWhere((c) => c.text == '团队发布了新的版本');
+          expect(sentence.pinyinKey, key);
+          expect(sentence.consumedLength, input.length);
+          final prefix = result.candidates.firstWhere((c) => c.text == '团队发布');
+          final remaining = input.substring(prefix.consumedLength).replaceAll("'", '');
+          expect(remaining, digits.skip(4).join());
+        }
+      }
+    });
+
+    test('T9 filters competing readings in sentences and partial words', () async {
+      await engine.warmUpFullDictionary();
+      final digits = t9DigitsOf('womenyiqiquchifanba');
+      for (final lock in ["wo'men", "wo'nen"]) {
+        final result = engine.decodeT9(digits, lockedSyllable: lock);
+        expect(result.lockedKey, lock);
+        for (final candidate in result.candidates) {
+          final key = candidate.pinyinKey;
+          expect(key == 'wo' || key == lock || key.startsWith("$lock'"), isTrue,
+              reason: '$lock returned $key');
+        }
+      }
     });
 
     test('incremental T9 matches a fresh search across edits and beam changes', () async {

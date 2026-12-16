@@ -161,11 +161,68 @@ void main() {
     await controller.setLayoutMode(ImeLayoutMode.nineKey);
     await tester.pumpAndSettle();
     await snap(tester, key, '09_ninekey_dark');
+    final keyPosition = tester.getRect(find.text('ABC'));
     for (final digit in '94664486'.split('')) {
       await controller.onNineKeyDigit(digit);
     }
     await tester.pumpAndSettle();
+    final pinyin = find.text("zhong'guo'");
+    final first = find.text(controller.candidates.first.text);
+    final second = find.text(controller.candidates[1].text);
+    expect(tester.getRect(find.text('ABC')), keyPosition);
+    expect(tester.getRect(pinyin).bottom, lessThan(tester.getRect(first).top));
+    expect(tester.widget<Text>(pinyin).style!.color, controller.theme.keyFg);
+    expect(tester.widget<Text>(first).style!.color, controller.theme.keyFg);
+    expect(tester.widget<Text>(first).style, tester.widget<Text>(second).style);
     await snap(tester, key, '09_ninekey_composing_dark');
+
+    await controller.clearComposing();
+    await tester.pump();
+    for (final label in ['ABC', 'DEF', 'PQRS', 'GHI', 'GHI']) {
+      final finger = await tester.startGesture(tester.getCenter(find.text(label)));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 40));
+      expect(find.text(label), findsOneWidget);
+      if (label == 'PQRS') await snap(tester, key, 't9-quick-tap');
+      await finger.up();
+      await tester.pump(const Duration(milliseconds: 8));
+      expect(find.text(label), findsOneWidget);
+    }
+    await snap(tester, key, 't9-rapid-input');
+    expect(find.text("ce'shi'"), findsOneWidget);
+    expect(controller.t9LeadingSyllables, ['ce', 'a', 'b', 'c']);
+    await tester.pumpAndSettle();
+    await snap(tester, key, 't9-ceshi-dark');
+    controller.toggleCandidatesExpanded();
+    await tester.pumpAndSettle();
+    await snap(tester, key, 't9-ceshi-expanded');
+
+    await controller.clearComposing();
+    await tester.pumpAndSettle();
+    for (final (label, digit, name) in [
+      ('JKL', '5', 't9-long-press-jkl'),
+      ('ABC', '2', 't9-long-press'),
+    ]) {
+      final hold = await tester.startGesture(tester.getCenter(find.text(label)));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 380));
+      await tester.pump(const Duration(milliseconds: 70));
+      expect(find.text(digit), findsNWidgets(2));
+      expect(tester.widget<Text>(find.text(digit).last).style!.color, Colors.white);
+      await snap(tester, key, name);
+      if (label == 'JKL') {
+        await hold.moveBy(const Offset(-56, 0));
+        await tester.pump();
+        await snap(tester, key, 't9-slide-uppercase');
+        await hold.moveBy(const Offset(112, 0));
+        await tester.pump();
+        await snap(tester, key, 't9-slide-lowercase');
+      }
+      await hold.up();
+      await tester.pump();
+      expect(find.text(digit), findsOneWidget);
+    }
+    await snap(tester, key, 't9-released');
 
     controller = await pumpKeyboard(
       tester,

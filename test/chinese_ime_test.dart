@@ -159,17 +159,31 @@ void main() {
         expect(entry.value, isNotEmpty);
         expect(entry.value, hasLength(entry.value.toSet().length));
         final qwerty = engine.query(letters);
+        final initials = parts.map((part) => part[0]).join();
+        final abbreviated = engine.query(initials);
         final digits = t9DigitsOf(letters);
         final nine = engine.decodeT9(digits).candidates;
+        final shortDigits = t9DigitsOf(initials);
+        final nineAbbreviated = engine.decodeT9(shortDigits).candidates;
         for (final text in entry.value) {
           expect(text.runes.length, parts.length, reason: text);
           final full = qwerty.singleWhere((word) => word.text == text);
           expect(full.pinyinKey, entry.key, reason: text);
           expect(full.consumedLength, letters.length, reason: text);
+          final short = abbreviated.singleWhere((word) => word.text == text);
+          expect(short.consumedLength, initials.length, reason: text);
+          expect(short.pinyinKey.split("'").map((s) => s[0]).join(), initials);
           // Alternative readings such as mi / ni can share one T9 code.
           final match = nine.singleWhere((word) => word.text == text);
           expect(match.consumedLength, digits.length, reason: text);
           expect(t9DigitsOf(match.pinyinKey.replaceAll("'", '')), digits);
+          final nineShort = nineAbbreviated.singleWhere(
+            (word) => word.text == text,
+          );
+          expect(nineShort.consumedLength, shortDigits.length, reason: text);
+          final syllables = nineShort.pinyinKey.split("'");
+          final reading = syllables.map((s) => s[0]).join();
+          expect(t9DigitsOf(reading), shortDigits, reason: text);
         }
       }
     });
@@ -409,6 +423,60 @@ void main() {
   });
 
   group('长句连拼、简拼与切分歧义 (Sentences, Jianpin & Splits)', () {
+    test('简拼与完整音节重合时保留常用单字和专名', () {
+      final words = engine.query('fan');
+      expect(words.first.text, '反');
+      expect(words.take(5).map((word) => word.text), contains('菲奥娜'));
+      final nine = engine.decodeT9('64');
+      expect(nine.candidates.first.text, '你');
+      expect(nine.candidates.map((word) => word.text), contains('漫画'));
+      expect(engine.query('64'), isEmpty);
+    });
+
+    test('九键元音简拼优先匹配当前长度，继续输入可选长词', () {
+      final local = PinyinEngine();
+      local.recordUserPhrase("ai'er", '艾尔');
+      local.recordSelection(local.query('aierhaisen').first);
+      final short = local.decodeT9('23', lockedSyllable: "a'e");
+      expect(short.candidates.first.text, '艾尔');
+      final longer = local.decodeT9('234', lockedSyllable: "a'e");
+      expect(longer.nextSyllables, contains('h'));
+      final full = local.decodeT9('2347', lockedSyllable: "a'e'h's");
+      expect(full.candidates.first.text, '艾尔海森');
+    });
+
+    test('九键分词后的拼音显示与整词首选一致', () {
+      final result = engine.decodeT9("3664'482");
+      expect(result.candidates.first.text, '动画');
+      expect(result.display, "dong'hua");
+      expect(result.candidates.first.consumedLength, 8);
+    });
+
+    test('重码专名按实际读音学习，锁定其他读音时仍按筛选结果显示', () {
+      final local = PinyinEngine();
+      const digits = '265426';
+      final choices = local.decodeT9(digits).candidates;
+      expect(choices.first.text, '按键');
+      local.recordSelection(choices.singleWhere((word) => word.text == '傲娇'));
+      final learned = local.decodeT9(digits, maxResults: 1);
+      expect(learned.candidates.single.text, '傲娇');
+      expect(learned.display, "ao'jiao");
+      expect(learned.leadingSyllables.first, 'ao');
+      final locked = local.decodeT9(digits, lockedSyllable: 'an');
+      expect(locked.candidates.first.text, '按键');
+      expect(locked.candidates.map((word) => word.text), isNot(contains('傲娇')));
+
+      final alias = local.query('nidouzi').first;
+      local.recordSelection(alias);
+      final name = local.decodeT9(t9DigitsOf('midouzi')).candidates;
+      final selected = name.singleWhere((word) => word.text == '祢豆子');
+      expect(selected.pinyinKey, alias.pinyinKey);
+      final role = local.query('js').singleWhere((word) => word.text == '角色');
+      expect(role.pinyinKey, "jue'se");
+      local.recordSelection(local.query('jiaose').first);
+      expect(local.query('js').first.pinyinKey, "jiao'se");
+    });
+
     test('游戏同音词遵守选词记忆、无痕模式和手动分词', () async {
       final local = PinyinEngine();
       await local.warmUpFullDictionary();
@@ -560,6 +628,127 @@ void main() {
   });
 
   group('端到端中文输入流程 (Controller E2E)', () {
+    test('九键简拼选中遗器后，两种布局的全拼和简拼都按记忆排序', () async {
+      final bridge = _TestImeBridge();
+      final controller = ImeController(bridge: bridge);
+      addTearDown(controller.dispose);
+      await controller.setLayoutMode(ImeLayoutMode.nineKey);
+      for (final digit in '97'.split('')) {
+        await controller.onNineKeyDigit(digit);
+      }
+      await controller.toggleT9LockedSyllable('y');
+      await controller.toggleT9LockedSyllable('q');
+      expect(controller.candidates.first.text, '一起');
+      await controller.selectCandidate(
+        controller.candidates.singleWhere((word) => word.text == '遗器'),
+      );
+      expect(bridge.committedTexts, ['遗器']);
+      final saved = controller.pinyinEngine.exportTypingMemory();
+      expect(saved.entries.single.pinyinKey, "yi'qi");
+      expect(saved.entries.single.isUserPhrase, isFalse);
+
+      final restored = PinyinEngine()..loadTypingMemory(saved);
+      await restored.warmUpFullDictionary();
+      List<String> firstChoices() => [
+        restored.query('yiqi', maxResults: 1).single.text,
+        restored.query('yq', maxResults: 1).single.text,
+        restored.decodeT9('9474', maxResults: 1).candidates.single.text,
+        restored
+            .decodeT9("9'7", lockedSyllable: "y'q", maxResults: 1)
+            .candidates.single.text,
+      ];
+
+      expect(firstChoices(), everyElement('遗器'));
+      restored.memoryEnabled = false;
+      expect(firstChoices(), everyElement('一起'));
+      restored.memoryEnabled = true;
+      restored.removeMemoryEntry("yi'qi", '遗器');
+      expect(firstChoices(), everyElement('一起'));
+    });
+
+    test('九键逐键选简拼，退格时保留长标题的有效首字母', () async {
+      final bridge = _TestImeBridge();
+      final controller = ImeController(bridge: bridge);
+      addTearDown(controller.dispose);
+      await controller.setLayoutMode(ImeLayoutMode.nineKey);
+      for (final sample in const {'wzry': '王者荣耀', 'bhxqtd': '崩坏星穹铁道'}.entries) {
+        final initials = <String>[];
+        for (final letter in sample.key.split('')) {
+          await controller.onNineKeyDigit(t9DigitsOf(letter));
+          initials.add(letter);
+          final lock = initials.join("'");
+          expect(controller.t9SyllableKeys, contains(lock));
+          await controller.toggleT9LockedSyllable(lock);
+          expect(controller.t9LockedSyllable, lock);
+        }
+        final last = initials.removeLast();
+        await controller.onBackspace();
+        expect(controller.t9LockedSyllable, initials.join("'"));
+        await controller.onNineKeyDigit(t9DigitsOf(last));
+        await controller.toggleT9LockedSyllable(last);
+        expect(controller.candidates.first.text, sample.value);
+        await controller.onSpace();
+        expect(bridge.committedTexts.last, sample.value);
+        expect(controller.isComposing, isFalse);
+      }
+    });
+
+    test('九键简拼逐字选音覆盖常用词和专名，支持手动分词', () async {
+      final controller = ImeController(bridge: _TestImeBridge(), pinyinEngine: engine);
+      addTearDown(controller.dispose);
+      await controller.setLayoutMode(ImeLayoutMode.nineKey);
+      final wordsByInitials = <String, Set<String>>{};
+      for (final dictionary in [kTier1PinyinPhrases, kAnimeGamePhrases]) {
+        for (final entry in dictionary.entries) {
+          final initials = entry.key.split("'").map((s) => s[0]).join();
+          if (initials.length < 2) continue;
+          (wordsByInitials[initials] ??= {}).addAll(entry.value);
+        }
+      }
+      for (final entry in wordsByInitials.entries) {
+        final digits = t9DigitsOf(entry.key);
+        for (final input in [digits, digits.split('').join("'")]) {
+          await controller.clearComposing();
+          for (final key in input.split('')) {
+            if (key == "'") {
+              await controller.onNineKeySeparator();
+            } else {
+              await controller.onNineKeyDigit(key);
+            }
+          }
+          final reason = '${entry.key} ($input)';
+          final selected = <String>[];
+          for (final initial in entry.key.split('')) {
+            selected.add(initial);
+            final key = selected.join("'");
+            expect(controller.t9SyllableKeys, contains(key), reason: reason);
+            await controller.toggleT9LockedSyllable(key);
+            expect(controller.t9LockedSyllable, key, reason: reason);
+          }
+          final words = controller.candidates.where((candidate) =>
+              candidate.consumedLength == input.length &&
+              candidate.pinyinKey.split("'").map((s) => s[0]).join() == entry.key);
+          expect(words.map((c) => c.text), containsAll(entry.value), reason: reason);
+        }
+      }
+    });
+
+    test('26 键整词首选的分音用于显示，简拼保留输入的字母', () async {
+      final controller = ImeController(bridge: _TestImeBridge());
+      addTearDown(controller.dispose);
+      for (final letter in 'mingzhentankenan'.split('')) {
+        await controller.onCharacterKey(letter);
+      }
+      expect(controller.candidates.first.text, '名侦探柯南');
+      expect(controller.composingDisplay, "ming'zhen'tan'ke'nan");
+      await controller.clearComposing();
+      for (final letter in 'mztkn'.split('')) {
+        await controller.onCharacterKey(letter);
+      }
+      expect(controller.candidates.first.text, '名侦探柯南');
+      expect(controller.composingDisplay.replaceAll("'", ''), 'mztkn');
+    });
+
     test('动漫、游戏标题支持简拼和长拼音上屏', () async {
       final bridge = _TestImeBridge();
       final controller = ImeController(bridge: bridge);

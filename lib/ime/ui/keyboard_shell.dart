@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/material.dart';
@@ -86,6 +87,16 @@ class _KeyboardSurfaceState extends State<_KeyboardSurface> {
 
   void _hidePreview(int pointer) => _preview.currentState?.hide(pointer);
 
+  void _commitNineKeyChoice(int pointer) {
+    final controller = widget.controller;
+    if (controller.layout != KeyboardLayout.zhNineKey ||
+        !controller.shouldShowKeyPreview) {
+      return;
+    }
+    final choice = _preview.currentState?.selectedCharacter(pointer);
+    if (choice != null) controller.onDirectTextKey(choice, triggerFeedback: false);
+  }
+
   @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
@@ -126,6 +137,7 @@ class _KeyboardSurfaceState extends State<_KeyboardSurface> {
                       ? ExpandedCandidateGrid(controller: controller)
                       : Listener(
                           onPointerDown: (event) => _heldPointers.add(event.pointer),
+                          onPointerMove: (event) => _preview.currentState?.move(event),
                           onPointerUp: (event) => _heldPointers.remove(event.pointer),
                           onPointerCancel: (event) => _heldPointers.remove(event.pointer),
                           child: _buildTypingArea(controller, theme),
@@ -261,6 +273,7 @@ class _KeyboardSurfaceState extends State<_KeyboardSurface> {
           theme: theme,
           onPreviewShow: _showPreview,
           onPreviewHide: _hidePreview,
+          onChoiceRelease: _commitNineKeyChoice,
         ),
       KeyboardLayout.symbols1 || KeyboardLayout.symbols2 => _SymbolsBoard(
           controller: controller,
@@ -422,9 +435,7 @@ class _BottomClipboardButton extends StatelessWidget {
   }
 }
 
-/// Floating key preview: a rounded capsule with a soft drop shadow, a
-/// hairline accent outline, elastic pop-in / fade-out motion, and an accent
-/// fill when long-press switches to an alternate character.
+/// The most recent long press owns the bubble until its pointer is released.
 class _KeyPreviewLayer extends StatefulWidget {
   const _KeyPreviewLayer({super.key, required this.controller});
 
@@ -435,14 +446,8 @@ class _KeyPreviewLayer extends StatefulWidget {
 }
 
 class _KeyPreviewLayerState extends State<_KeyPreviewLayer> {
-  Rect? _previewRect;
-  String? _previewLabel;
-  bool _previewAccent = false;
-  int? _previewPointer;
-  bool get _previewVisible => _previewPointer != null;
-  int _previewSequence = 0;
-  int _shownSequence = 0;
-  double _shellWidth = 0;
+  ({int pointer, Rect rect, String label, bool isAccent, double width})? _preview;
+  _NineKeyChoices? _choices;
 
   void show(
     int pointer,
@@ -452,78 +457,185 @@ class _KeyPreviewLayerState extends State<_KeyPreviewLayer> {
   }) {
     final box = context.findRenderObject() as RenderBox?;
     if (box == null || !box.hasSize) return;
-    _shellWidth = box.size.width;
     final origin = box.localToGlobal(Offset.zero);
-    final localRect = globalRect.shift(-origin);
+    final rect = globalRect.shift(-origin);
+    final letters = widget.controller.layout == KeyboardLayout.zhNineKey
+        ? kT9DigitLetters[label]
+        : null;
     setState(() {
-      _previewRect = localRect;
-      _previewLabel = label;
-      _previewAccent = isAccent;
-      _previewPointer = pointer;
-      _previewSequence += 1;
+      _preview = (
+        pointer: pointer,
+        rect: rect,
+        label: label,
+        isAccent: isAccent,
+        width: box.size.width,
+      );
+      _choices = letters == null
+          ? null
+          : _NineKeyChoices(letters, label, rect, box.size.width, origin);
     });
+  }
+
+  void move(PointerMoveEvent event) {
+    final choices = _choices;
+    if (choices == null || _preview?.pointer != event.pointer) return;
+    final index = choices.indexFor(event);
+    if (index != choices.selected) setState(() => choices.selected = index);
+  }
+
+  String? selectedCharacter(int pointer) {
+    final choices = _choices;
+    if (choices == null || _preview?.pointer != pointer) return null;
+    return choices.characters[choices.selected];
   }
 
   void hide(int pointer) {
-    if (_previewPointer != pointer) return;
+    if (_preview?.pointer != pointer) return;
     setState(() {
-      _previewPointer = null;
-      // A down/up pair may arrive before the first animation frame.
-      if (!widget.controller.settings.keyAnimationEnabled ||
-          _shownSequence != _previewSequence) {
-        _previewRect = null;
-        _previewLabel = null;
-        _previewAccent = false;
-      }
-    });
-  }
-
-  void _clearDismissedPreview() {
-    if (_previewVisible || (_previewRect == null && _previewLabel == null)) {
-      return;
-    }
-    setState(() {
-      _previewRect = null;
-      _previewLabel = null;
-      _previewAccent = false;
+      _preview = null;
+      _choices = null;
     });
   }
 
   @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
-    _shownSequence = _previewSequence;
+    final preview = _preview;
+    final choices = _choices;
     return Stack(
       clipBehavior: Clip.none,
       children: [
-        if (controller.shouldShowKeyPreview &&
-            _previewRect != null &&
-            _previewLabel != null)
+        if (choices != null && controller.shouldShowKeyPreview)
+          _NineKeyChoiceStrip(choices: choices, theme: controller.theme)
+        else if (preview != null && controller.shouldShowKeyPreview)
           _KeyPreviewBubble(
-            keyRect: _previewRect!,
-            label: _previewLabel!,
-            isAccent: _previewAccent,
-            visible: _previewVisible,
-            sequence: _previewSequence,
+            key: ValueKey(preview.pointer),
+            keyRect: preview.rect,
+            label: preview.label,
+            isAccent: preview.isAccent,
             animate: controller.settings.keyAnimationEnabled,
-            onDismissed: _clearDismissedPreview,
             theme: controller.theme,
-            shellWidth: _shellWidth,
+            shellWidth: preview.width,
           ),
       ],
     );
   }
 }
 
-class _KeyPreviewBubble extends StatefulWidget {
+class _NineKeyChoices {
+  _NineKeyChoices(
+    String letters,
+    String digit,
+    Rect keyRect,
+    this.shellWidth,
+    this.origin,
+  ) : characters = '$letters$digit${letters.toLowerCase()}',
+      selected = letters.length {
+    final width = math.min(characters.length * 28.0 + 2 * padding, shellWidth - 12);
+    final left = (keyRect.center.dx - width / 2).clamp(6.0, shellWidth - width - 6);
+    bounds = Rect.fromLTWH(left, math.max(2.0, keyRect.top - 54), width, 54);
+  }
+
+  static const padding = 12.0;
+  final String characters;
+  final double shellWidth;
+  final Offset origin;
+  late final Rect bounds;
+  int selected;
+  double? _startX;
+
+  int indexFor(PointerMoveEvent event) {
+    final position = event.position - origin;
+    final start = _startX ??= position.dx - event.delta.dx;
+    final middle = characters.length ~/ 2;
+    final cell = (bounds.width - 2 * padding) / characters.length;
+    // Point at a character inside the strip, or slide relative to the
+    // original touch below it. Shorten the travel near screen edges.
+    final dx = position.dx - start;
+    final room = dx < 0 ? start : shellWidth - start;
+    final step = math.min(cell, math.max(1.0, (room - 6) / middle));
+    final offset = position.dy <= bounds.bottom
+        ? (position.dx - bounds.center.dx) / cell
+        : dx / step;
+    return (middle + offset.round()).clamp(0, characters.length - 1);
+  }
+}
+
+class _NineKeyChoiceStrip extends StatelessWidget {
+  const _NineKeyChoiceStrip({required this.choices, required this.theme});
+
+  final _NineKeyChoices choices;
+  final ImeKeyboardTheme theme;
+
+  @override
+  Widget build(BuildContext context) {
+    return Positioned.fromRect(
+      rect: choices.bounds,
+      child: DecoratedBox(
+        key: const ValueKey('nine_key_choices'),
+        decoration: BoxDecoration(
+          color: theme.previewBg,
+          borderRadius: BorderRadius.circular(theme.isPixel ? 0 : 6),
+          boxShadow: [
+            BoxShadow(
+              color: theme.previewShadow,
+              blurRadius: theme.isPixel ? 0 : 5,
+              offset: const Offset(0, 2),
+            ),
+          ],
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: _NineKeyChoices.padding),
+          child: Row(
+            textDirection: TextDirection.ltr,
+            children: [
+              for (var index = 0; index < choices.characters.length; index++)
+                Expanded(child: _character(index)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _character(int index) {
+    final selected = index == choices.selected;
+    final classic = theme.skin == ImeSkin.classic;
+    final highlight = classic ? ImeKeyboardTheme.previewSelection : theme.accentKeyBg;
+    final onHighlight = classic ? Colors.white : theme.accentKeyFg;
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 2),
+      height: 36,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: selected ? highlight : Colors.transparent,
+        borderRadius: BorderRadius.circular(theme.isPixel ? 0 : 5),
+      ),
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Text(
+          choices.characters[index],
+          maxLines: 1,
+          style: TextStyle(
+            color: selected ? onHighlight : theme.previewFg,
+            fontFamily: theme.keyFontFamily,
+            fontSize: 25,
+            height: 1.1,
+            fontWeight: FontWeight.w400,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _KeyPreviewBubble extends StatelessWidget {
   const _KeyPreviewBubble({
+    super.key,
     required this.keyRect,
     required this.label,
     required this.isAccent,
-    required this.visible,
-    required this.sequence,
     required this.animate,
-    required this.onDismissed,
     required this.theme,
     required this.shellWidth,
   });
@@ -531,164 +643,98 @@ class _KeyPreviewBubble extends StatefulWidget {
   final Rect keyRect;
   final String label;
   final bool isAccent;
-  final bool visible;
-  final int sequence;
   final bool animate;
-  final VoidCallback onDismissed;
   final ImeKeyboardTheme theme;
   final double shellWidth;
 
   @override
-  State<_KeyPreviewBubble> createState() => _KeyPreviewBubbleState();
-}
-
-class _KeyPreviewBubbleState extends State<_KeyPreviewBubble>
-    with SingleTickerProviderStateMixin {
-  static const _tail = 7.0;
-  static const _bodyHeight = 56.0;
-
-  late final AnimationController _controller;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 78),
-      reverseDuration: const Duration(milliseconds: 85),
-    );
-    _controller.addStatusListener(_handleStatusChanged);
-    if (widget.visible) {
-      if (widget.animate) {
-        _controller.forward(from: 0.25);
-      } else {
-        _controller.value = 1.0;
-      }
-    }
-  }
-
-  void _handleStatusChanged(AnimationStatus status) {
-    if (status == AnimationStatus.dismissed && !widget.visible) {
-      widget.onDismissed();
-    }
-  }
-
-  @override
-  void didUpdateWidget(covariant _KeyPreviewBubble oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.visible) {
-      if (!widget.animate) {
-        _controller.value = 1.0;
-      } else if (!oldWidget.visible || widget.sequence != oldWidget.sequence) {
-        _controller.forward(from: 0.35);
-      }
-    } else if (oldWidget.visible) {
-      if (widget.animate) {
-        _controller.reverse();
-      } else {
-        _controller.value = 0.0;
-        widget.onDismissed();
-      }
-    }
-  }
-
-  @override
-  void dispose() {
-    _controller.removeStatusListener(_handleStatusChanged);
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final label = widget.label;
-    final theme = widget.theme;
+    const tail = 7.0;
+    const bubbleHeight = 56.0 + tail;
     final bubbleWidth = (54.0 + (label.length - 1) * 20.0).clamp(54.0, 164.0);
-    final bubbleHeight = _bodyHeight + _tail;
-
-    final bound = widget.shellWidth > 0
-        ? widget.shellWidth
-        : MediaQuery.sizeOf(context).width;
-    final maxLeft =
-        bound > bubbleWidth + 12 ? bound - bubbleWidth - 6.0 : 6.0;
-    final left =
-        (widget.keyRect.center.dx - bubbleWidth / 2).clamp(6.0, maxLeft);
-    final top = (widget.keyRect.top - bubbleHeight + 14).clamp(2.0, 1000.0);
-    final tailCenterX = widget.keyRect.center.dx - left;
-
-    final fill = widget.isAccent ? theme.accentKeyBg : theme.previewBg;
-    final fg = widget.isAccent ? theme.accentKeyFg : theme.previewFg;
-    final border = widget.isAccent ? theme.accentKeyBorder : theme.previewBorder;
-    final shadow = widget.isAccent ? theme.accentKeyGlow : theme.previewShadow;
+    final maxLeft = shellWidth > bubbleWidth + 12
+        ? shellWidth - bubbleWidth - 6.0
+        : 6.0;
+    final left = (keyRect.center.dx - bubbleWidth / 2).clamp(6.0, maxLeft);
+    final highlightLabel = isAccent && theme.skin == ImeSkin.classic;
+    final highlightBubble = isAccent && !highlightLabel;
+    final top = (keyRect.top - bubbleHeight + (highlightLabel ? 4 : 14))
+        .clamp(2.0, 1000.0);
 
     return Positioned(
       left: left,
       top: top,
       width: bubbleWidth,
       height: bubbleHeight,
-      child: IgnorePointer(
-        child: AnimatedBuilder(
-          animation: _controller,
-          builder: (context, child) {
-            final t = _controller.value;
-            if (t <= 0.0 && !widget.visible) {
-              return const SizedBox.shrink();
-            }
-            final isOpening = _controller.status != AnimationStatus.reverse;
-            final scale = !widget.animate
-                ? 1.0
-                : isOpening
-                    ? lerpDouble(
-                        0.82,
-                        widget.isAccent ? 1.06 : 1.0,
-                        Curves.easeOutBack.transform(t),
-                      )!
-                    : lerpDouble(0.88, 1.0, Curves.easeOutQuad.transform(t))!;
-            final dy = !widget.animate
-                ? 0.0
-                : lerpDouble(8.0, 0.0, Curves.easeOutCubic.transform(t))!;
-            final opacity = !widget.animate ? 1.0 : t.clamp(0.0, 1.0);
-
-            return Opacity(
-              opacity: opacity,
-              child: Transform.translate(
-                offset: Offset(0, dy),
-                child: Transform.scale(
-                  scale: scale,
-                  alignment: Alignment.bottomCenter,
-                  child: child,
-                ),
+      child: TweenAnimationBuilder<double>(
+        tween: Tween(begin: animate ? 0.25 : 1.0, end: 1.0),
+        duration: animate ? const Duration(milliseconds: 60) : Duration.zero,
+        builder: (context, t, child) {
+          if (!animate) return child!;
+          final scale = lerpDouble(
+            0.82,
+            isAccent ? 1.06 : 1.0,
+            Curves.easeOutBack.transform(t),
+          )!;
+          final dy = lerpDouble(8.0, 0.0, Curves.easeOutCubic.transform(t))!;
+          return Opacity(
+            opacity: t,
+            child: Transform.translate(
+              offset: Offset(0, dy),
+              child: Transform.scale(
+                scale: scale,
+                alignment: Alignment.bottomCenter,
+                child: child,
               ),
-            );
-          },
-          child: CustomPaint(
-            painter: _PreviewBubblePainter(
-              fill: fill,
-              border: border,
-              shadow: shadow,
-              tail: _tail,
-              tailCenterX: tailCenterX,
-              radius: theme.previewBorderRadius,
-              borderWidth: theme.keyBorderWidth,
-              isPixel: theme.isPixel,
             ),
-            child: Padding(
-              padding: const EdgeInsets.only(bottom: _tail),
-              child: Center(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  style: TextStyle(
-                    color: fg,
-                    fontSize: 28,
-                    height: 1.1,
-                    fontFamily: theme.keyFontFamily,
-                    fontWeight:
-                        theme.isPixel ? FontWeight.w700 : FontWeight.w600,
-                    letterSpacing: 1,
-                  ),
-                ),
-              ),
+          );
+        },
+        child: CustomPaint(
+          painter: _PreviewBubblePainter(
+            fill: highlightBubble ? theme.accentKeyBg : theme.previewBg,
+            border: highlightBubble ? theme.accentKeyBorder : theme.previewBorder,
+            shadow: highlightBubble ? theme.accentKeyGlow : theme.previewShadow,
+            tail: tail,
+            tailCenterX: keyRect.center.dx - left,
+            radius: theme.previewBorderRadius,
+            borderWidth: theme.keyBorderWidth,
+            isPixel: theme.isPixel,
+          ),
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: tail),
+            child: Center(
+              child: highlightLabel
+                  ? Container(
+                      constraints: const BoxConstraints(minWidth: 26),
+                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: ImeKeyboardTheme.previewSelection,
+                        borderRadius: BorderRadius.circular(5),
+                      ),
+                      child: Text(
+                        label,
+                        textAlign: TextAlign.center,
+                        maxLines: 1,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 25,
+                          height: 1.1,
+                          fontWeight: FontWeight.w400,
+                        ),
+                      ),
+                    )
+                  : Text(
+                      label,
+                      maxLines: 1,
+                      style: TextStyle(
+                        color: isAccent ? theme.accentKeyFg : theme.previewFg,
+                        fontSize: 28,
+                        height: 1.1,
+                        fontFamily: theme.keyFontFamily,
+                        fontWeight: theme.isPixel ? FontWeight.w700 : FontWeight.w600,
+                        letterSpacing: 1,
+                      ),
+                    ),
             ),
           ),
         ),
@@ -1176,12 +1222,14 @@ class _NineKeyBoard extends StatelessWidget {
     required this.theme,
     required this.onPreviewShow,
     required this.onPreviewHide,
+    required this.onChoiceRelease,
   });
 
   final ImeController controller;
   final ImeKeyboardTheme theme;
   final KeyPreviewShowCallback onPreviewShow;
   final ValueChanged<int> onPreviewHide;
+  final ValueChanged<int> onChoiceRelease;
 
   static const _keyMargin = EdgeInsets.symmetric(horizontal: 2.6, vertical: 3);
   static const _idlePunctuations = ['，', '。', '？', '！'];
@@ -1269,7 +1317,7 @@ class _NineKeyBoard extends StatelessWidget {
   }
 
   Widget _buildLeftRail() {
-    final syllables = controller.t9LeadingSyllables;
+    final syllables = controller.t9SyllableKeys;
     final showSyllables = controller.isComposing && syllables.isNotEmpty;
     final locked = controller.t9LockedSyllable;
     final radius = _capCorners(theme);
@@ -1298,31 +1346,38 @@ class _NineKeyBoard extends StatelessWidget {
           child: showSyllables
               ? KeyedSubtree(
                   key: const ValueKey('nine_key_syllable_rail'),
-                  child: ListView.separated(
-                    key: ValueKey<String>(controller.composingRaw),
+                  child: ListView.builder(
+                    key: ValueKey((controller.composingRaw, locked)),
                     scrollCacheExtent: const ScrollCacheExtent.pixels(76),
-                    padding:
-                        const EdgeInsets.symmetric(vertical: 3, horizontal: 3),
+                    padding: EdgeInsets.zero,
                     itemCount: syllables.length,
-                    separatorBuilder: (context, index) => Divider(
-                      height: 2,
-                      thickness: theme.isPixel ? 1.0 : 0.6,
-                      indent: 6,
-                      endIndent: 6,
-                      color: theme.divider,
-                    ),
+                    itemExtentBuilder: (_, dimensions) =>
+                        dimensions.viewportMainAxisExtent / 4,
                     itemBuilder: (context, index) {
                       final syl = syllables[index];
                       final selected = syl == locked;
                       return Material(
-                        color:
-                            selected ? theme.accentKeyBg : Colors.transparent,
+                        color: selected
+                            ? theme.selectedSyllableBg
+                            : Colors.transparent,
                         borderRadius: itemRadius,
                         child: InkWell(
                           borderRadius: itemRadius,
+                          overlayColor: WidgetStatePropertyAll(
+                            theme.functionKeyRipple,
+                          ),
                           onTap: () => controller.toggleT9LockedSyllable(syl),
-                          child: SizedBox(
-                            height: 36,
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              border: index == 0
+                                  ? null
+                                  : Border(
+                                      top: BorderSide(
+                                        color: theme.backdrop,
+                                        width: theme.isPixel ? 1 : 0.5,
+                                      ),
+                                    ),
+                            ),
                             child: Center(
                               child: Padding(
                                 padding:
@@ -1330,17 +1385,15 @@ class _NineKeyBoard extends StatelessWidget {
                                 child: FittedBox(
                                   fit: BoxFit.scaleDown,
                                   child: Text(
-                                    syl,
+                                    syl.split("'").last,
                                     maxLines: 1,
                                     style: TextStyle(
-                                      fontSize: 14,
+                                      fontSize: 16,
                                       fontFamily: theme.keyFontFamily,
                                       fontWeight: selected || theme.isPixel
                                           ? FontWeight.w700
-                                          : FontWeight.w500,
-                                      color: selected
-                                          ? theme.accentKeyFg
-                                          : theme.keyFg,
+                                          : FontWeight.w400,
+                                      color: theme.keyFg,
                                     ),
                                   ),
                                 ),
@@ -1394,6 +1447,7 @@ class _NineKeyBoard extends StatelessWidget {
 
   Widget _digitKey(String digit) {
     final label = digit == '1' ? '分词' : kT9DigitLetters[digit]!;
+    final canChoose = digit != '1' && controller.shouldShowKeyPreview;
     return buildImeKey(
       theme: theme,
       margin: _keyMargin,
@@ -1413,7 +1467,10 @@ class _NineKeyBoard extends StatelessWidget {
           controller.onNineKeyDigit(digit, triggerFeedback: false);
         }
       },
-      onLongPress: () => controller.onDirectTextKey(digit, triggerFeedback: false),
+      onLongPress: canChoose
+          ? null
+          : () => controller.onDirectTextKey(digit, triggerFeedback: false),
+      onLongPressRelease: canChoose ? onChoiceRelease : null,
       child: _PinyinLegend(label, digit, theme: theme, size: digit == '1' ? 14 : 18.5),
     );
   }

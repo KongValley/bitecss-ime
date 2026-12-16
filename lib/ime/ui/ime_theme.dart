@@ -42,7 +42,6 @@ class ImeKeyboardTheme {
     required this.accentKeyRipple,
     required this.accentKeyGlow,
     required this.hintFg,
-    required this.chipBg,
     required this.chipBorder,
     required this.popupBg,
     required this.popupPillBg,
@@ -85,7 +84,10 @@ class ImeKeyboardTheme {
   /// Default corner radius of the key preview bubble (classic skin).
   static const double previewRadius = 16;
 
-  /// Height of the candidate bar / idle toolbar row.
+  /// Highlight behind the alternate character in the classic preview.
+  static const Color previewSelection = Color(0xFF3681FF);
+
+  /// Height of a single-line toolbar.
   static const double toolbarHeight = 48;
 
   final ImeSkin skin;
@@ -140,10 +142,11 @@ class ImeKeyboardTheme {
   /// Corner hint digits (`1`-`0`) on the top QWER row and 9-key caps.
   final Color hintFg;
 
-  /// Pinyin segmentation capsule fill.
-  final Color chipBg;
+  /// The same neutral selection on the T9 rail and expanded syllable list.
+  Color get selectedSyllableBg =>
+      Color.alphaBlend(keyFg.withValues(alpha: 0.16), keyBg);
 
-  /// Pinyin segmentation capsule outline.
+  /// Outline for highlighted chips.
   final Color chipBorder;
 
   /// Floating clipboard / phrases card fill.
@@ -215,7 +218,7 @@ class ImeKeyboardTheme {
     backdrop: kImeLightBackdrop,
     toolbarBg: kImeLightBackdrop,
     keyBg: kImeLightSurface,
-    keyPressedBg: Color(0xFFDCE8FF),
+    keyPressedBg: Color(0xFFE1E3E6),
     functionKeyBg: kImeLightSurfaceMuted,
     functionKeyPressedBg: Color(0xFFCDD5E3),
     accentKeyBg: kImeLightAccent,
@@ -230,8 +233,8 @@ class ImeKeyboardTheme {
     previewFg: kImeLightText,
     keyShadow: Color(0x1F0F172A),
     keyBorder: Color(0x0F0F172A),
-    keyPressedBorder: Color(0x662F6FED),
-    keyRipple: Color(0x1F2F6FED),
+    keyPressedBorder: Color(0x14000000),
+    keyRipple: Color(0x0F000000),
     functionKeyBorder: Color(0x00000000),
     functionKeyPressedBorder: Color(0x00000000),
     functionKeyRipple: Color(0x140F172A),
@@ -239,13 +242,12 @@ class ImeKeyboardTheme {
     accentKeyRipple: Color(0x33FFFFFF),
     accentKeyGlow: Color(0x592F6FED),
     hintFg: Color(0xFF8A94A6),
-    chipBg: kImeLightAccentSoft,
     chipBorder: Color(0x382F6FED),
     popupBg: kImeLightSurface,
     popupPillBg: Color(0xFFF1F4F9),
     popupBorder: kImeLightBorder,
     popupShadow: Color(0x33101828),
-    previewBorder: Color(0x382F6FED),
+    previewBorder: kImeLightBorder,
     previewShadow: Color(0x33101828),
     dangerFg: kImeLightDanger,
     dangerBg: kImeLightDangerSoft,
@@ -257,7 +259,7 @@ class ImeKeyboardTheme {
     backdrop: Color(0xFF1D1D1D),
     toolbarBg: Color(0xFF1D1D1D),
     keyBg: Color(0xFF434343),
-    keyPressedBg: Color(0xFF606060),
+    keyPressedBg: Color(0xFF242424),
     functionKeyBg: Color(0xFF242424),
     functionKeyPressedBg: Color(0xFF393939),
     accentKeyBg: kImeDarkAccent,
@@ -268,12 +270,12 @@ class ImeKeyboardTheme {
     divider: kImeDarkBorder,
     candidatePrimaryBg: kImeDarkAccentSoft,
     candidatePrimaryFg: kImeDarkOnAccentSoft,
-    previewBg: Color(0xFF3A4252),
+    previewBg: Color(0xFF434343),
     previewFg: Color(0xFFFFFFFF),
     keyShadow: Color(0xEB000000),
     keyBorder: Colors.transparent,
-    keyPressedBorder: Color(0x995B8DEF),
-    keyRipple: Color(0x335B8DEF),
+    keyPressedBorder: Colors.transparent,
+    keyRipple: Color(0x14FFFFFF),
     functionKeyBorder: Color(0x00000000),
     functionKeyPressedBorder: Color(0x00000000),
     functionKeyRipple: Color(0x1FFFFFFF),
@@ -281,13 +283,12 @@ class ImeKeyboardTheme {
     accentKeyRipple: Color(0x3306101F),
     accentKeyGlow: Color(0x665B8DEF),
     hintFg: Color(0xFFA7A7A7),
-    chipBg: kImeDarkAccentSoft,
     chipBorder: Color(0x595B8DEF),
     popupBg: Color(0xFF1B1F27),
     popupPillBg: kImeDarkSurfaceMuted,
     popupBorder: kImeDarkBorder,
     popupShadow: Color(0x99000000),
-    previewBorder: Color(0x4D5B8DEF),
+    previewBorder: Colors.transparent,
     previewShadow: Color(0x99000000),
     dangerFg: kImeDarkDanger,
     dangerBg: kImeDarkDangerSoft,
@@ -325,7 +326,6 @@ class ImeKeyboardTheme {
     accentKeyRipple: Color(0x00000000),
     accentKeyGlow: Color(0xFF232129),
     hintFg: Color(0xFF766F5F),
-    chipBg: Color(0xFFF7DCD4),
     chipBorder: Color(0xFF232129),
     popupBg: Color(0xFFF5EFE0),
     popupPillBg: Color(0xFFE3DCC7),
@@ -384,7 +384,6 @@ class ImeKeyboardTheme {
     accentKeyRipple: Color(0x00000000),
     accentKeyGlow: Color(0xFF07060D),
     hintFg: Color(0xFF8782A8),
-    chipBg: Color(0xFF153D2B),
     chipBorder: Color(0xFF2EE084),
     popupBg: Color(0xFF1C1A2F),
     popupPillBg: Color(0xFF272540),
@@ -442,7 +441,6 @@ class ImeKeyboardTheme {
     accentKeyRipple: Color(0x1AFFFFFF),
     accentKeyGlow: Color(0x335F5D6B),
     hintFg: Color(0xFF96949F),
-    chipBg: Color(0xFFD8D6E0),
     chipBorder: Color(0x335F5D6B),
     popupBg: Color(0xFFF0EFF3),
     popupPillBg: Color(0xFFE4E3E9),
@@ -491,7 +489,6 @@ class ImeKeyboardTheme {
     accentKeyRipple: Color(0x1FFFFFFF),
     accentKeyGlow: Color(0x33514F5D),
     hintFg: Color(0xFF92919B),
-    chipBg: Color(0xFF494853),
     chipBorder: Color(0xFF5B5A66),
     popupBg: Color(0xFF393842),
     popupPillBg: Color(0xFF484751),

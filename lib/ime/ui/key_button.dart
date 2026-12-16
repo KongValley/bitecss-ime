@@ -48,6 +48,7 @@ KeyButton buildImeKey({
   VoidCallback? onPressDown,
   VoidCallback? onRepeat,
   VoidCallback? onLongPress,
+  ValueChanged<int>? onLongPressRelease,
   VoidCallback? onSwipeUp,
   VoidCallback? onLongPressFeedback,
   KeyPreviewShowCallback? onPreviewShow,
@@ -139,6 +140,7 @@ KeyButton buildImeKey({
     previewLabel: previewLabel,
     longPressPreviewLabel: longPressPreviewLabel,
     onLongPress: onLongPress,
+    onLongPressRelease: onLongPressRelease,
     onSwipeUp: onSwipeUp,
     onLongPressFeedback: onLongPressFeedback,
     onPreviewShow: onPreviewShow,
@@ -177,6 +179,7 @@ class KeyButton extends StatefulWidget {
     this.previewLabel,
     this.longPressPreviewLabel,
     this.onLongPress,
+    this.onLongPressRelease,
     this.onSwipeUp,
     this.onLongPressFeedback,
     this.onPreviewShow,
@@ -199,7 +202,7 @@ class KeyButton extends StatefulWidget {
     this.glowColor,
     this.pressedScale = 0.955,
     this.pressedTranslateY = 1.0,
-    this.feedbackDuration = const Duration(milliseconds: 120),
+    this.feedbackDuration = const Duration(milliseconds: 55),
   });
 
   final Color backgroundColor;
@@ -219,11 +222,16 @@ class KeyButton extends StatefulWidget {
 
   /// Draws the hint in the top-leading corner instead of top-trailing.
   final bool hintLeading;
+
+  /// Label shown on hold for keys without an alternate character.
   final String? previewLabel;
 
   /// Alternate label displayed in the floating bubble once long-press fires.
   final String? longPressPreviewLabel;
   final VoidCallback? onLongPress;
+
+  /// Commit a draggable preview only when its owning pointer lifts.
+  final ValueChanged<int>? onLongPressRelease;
   final VoidCallback? onSwipeUp;
   final VoidCallback? onLongPressFeedback;
   final KeyPreviewShowCallback? onPreviewShow;
@@ -338,15 +346,16 @@ class _KeyButtonState extends State<KeyButton> with TickerProviderStateMixin {
     _repeatTimer = null;
   }
 
-  void _showPreview({String? overrideLabel, bool isAccent = false}) {
+  void _showLongPressPreview() {
     final pointer = _activePointer;
-    final label = overrideLabel ?? widget.previewLabel;
+    final alternate = widget.longPressPreviewLabel;
+    final label = alternate ?? widget.previewLabel;
     final callback = widget.onPreviewShow;
     if (pointer == null || label == null || callback == null) return;
     final box = _keyBounds.currentContext?.findRenderObject() as RenderBox?;
     if (box == null || !box.hasSize) return;
     final topLeft = box.localToGlobal(Offset.zero);
-    callback(pointer, topLeft & box.size, label, isAccent: isAccent);
+    callback(pointer, topLeft & box.size, label, isAccent: alternate != null);
   }
 
   void _hidePreview() {
@@ -382,7 +391,6 @@ class _KeyButtonState extends State<KeyButton> with TickerProviderStateMixin {
     }
 
     widget.onPressDown?.call();
-    _showPreview();
 
     if (widget.autoRepeat) {
       widget.onTap();
@@ -395,21 +403,19 @@ class _KeyButtonState extends State<KeyButton> with TickerProviderStateMixin {
           widget.onTap();
         });
       });
-    } else if (widget.onLongPress != null) {
+    } else if (widget.onLongPress != null ||
+        widget.onLongPressRelease != null ||
+        widget.previewLabel != null) {
       _longPressTimer = Timer(const Duration(milliseconds: 380), () {
         if (!mounted || _activePointer != event.pointer || _scrubbing) return;
+        _showLongPressPreview();
         final longPress = widget.onLongPress;
-        if (longPress == null) return;
+        // A plain symbol still commits its ordinary tap when released.
+        if (longPress == null && widget.onLongPressRelease == null) return;
         _longPressTriggered = true;
-        _triggerVisualPulse();
+        if (widget.longPressPreviewLabel == null) _triggerVisualPulse();
         widget.onLongPressFeedback?.call();
-        if (widget.longPressPreviewLabel != null) {
-          _showPreview(
-            overrideLabel: widget.longPressPreviewLabel,
-            isAccent: true,
-          );
-        }
-        longPress();
+        longPress?.call();
       });
     }
   }
@@ -424,9 +430,6 @@ class _KeyButtonState extends State<KeyButton> with TickerProviderStateMixin {
         (start.dx - event.position.dx).abs() < 22) {
       _longPressTimer?.cancel();
       _longPressTriggered = true;
-      if (widget.longPressPreviewLabel != null) {
-        _showPreview(overrideLabel: widget.longPressPreviewLabel, isAccent: true);
-      }
       widget.onSwipeUp!();
       return;
     }
@@ -457,6 +460,9 @@ class _KeyButtonState extends State<KeyButton> with TickerProviderStateMixin {
     if (event.pointer != _activePointer) return;
     final shouldTap =
         !widget.autoRepeat && !_longPressTriggered && !_scrubbing;
+    if (_longPressTriggered && !_scrubbing) {
+      widget.onLongPressRelease?.call(event.pointer);
+    }
     _resetPointerState();
     if (shouldTap) {
       widget.onTap();
@@ -481,16 +487,10 @@ class _KeyButtonState extends State<KeyButton> with TickerProviderStateMixin {
     }
     if (_isPressed && mounted) {
       _isPressed = false;
+      _tapLocalPosition = null;
+      _rippleController.reset();
       if (widget.animateFeedback) {
-        // Ensure a brief tap still shows a crisp release trail.
-        if (_pressController.value < 0.85) {
-          _pressController.value = 0.85;
-        }
-        _pressController.animateBack(
-          0.0,
-          duration: widget.feedbackDuration,
-          curve: Curves.easeOutCubic,
-        );
+        _pressController.reverse();
       } else {
         _pressController.value = 0.0;
       }
@@ -560,18 +560,20 @@ class _KeyButtonState extends State<KeyButton> with TickerProviderStateMixin {
             final translateY = animated
                 ? lerpDouble(0.0, widget.pressedTranslateY, pressT)!
                 : (pressT > 0.5 ? widget.pressedTranslateY : 0.0);
+            // Only the key's motion springs back. Clear its tint on release.
+            final tint = _isPressed ? pressT : 0.0;
             final fill =
-                Color.lerp(widget.backgroundColor, widget.pressedColor, pressT)!;
+                Color.lerp(widget.backgroundColor, widget.pressedColor, tint)!;
             final border = Color.lerp(
               widget.borderColor,
               widget.pressedBorderColor.a > 0
                   ? widget.pressedBorderColor
                   : widget.borderColor,
-              pressT,
+              tint,
             )!;
             final borderWidth = widget.hardShadow
                 ? widget.borderWidth
-                : lerpDouble(widget.borderWidth, widget.borderWidth + 0.2, pressT)!;
+                : lerpDouble(widget.borderWidth, widget.borderWidth + 0.2, tint)!;
 
             // A pressed cap settles into the board as its shadow eases out.
             final shadowFactor = (1.0 - pressT).clamp(0.0, 1.0);

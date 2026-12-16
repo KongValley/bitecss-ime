@@ -11,6 +11,39 @@ typedef ScoredSentence = ({String key, String text, double score});
 typedef WordBoost = int Function(String key, String text, String? previous);
 typedef _Word = ({String key, String text, double score, String tag});
 
+/// Word positions in the decoder count digits, while the draft also counts
+/// typed separators. Check each reading before pruning competing word paths.
+class T9ReadingConstraints {
+  final _locked = <int, String>{};
+  final _boundaries = <int>{};
+
+  T9ReadingConstraints(String input, String? lockedKey) {
+    var offset = 0;
+    for (final syllable in lockedKey?.split("'") ?? const <String>[]) {
+      _locked[offset] = syllable;
+      offset += syllable.length;
+    }
+    for (var i = 0; i < input.length; i++) {
+      if (input[i] == "'") _boundaries.add(i - _boundaries.length);
+    }
+  }
+
+  bool accepts(int start, String key) {
+    var offset = start;
+    for (final syllable in key.split("'")) {
+      final locked = _locked[offset];
+      if (locked != null && locked != syllable) return false;
+      final end = offset + syllable.length;
+      if (_boundaries.any((pos) => offset < pos && pos < end)) return false;
+      offset = end;
+    }
+    return true;
+  }
+
+  int rawLength(int digits) =>
+      digits + _boundaries.where((pos) => pos <= digits).length;
+}
+
 class SentenceDecoder {
   static const _beamWidth = 4;
   final CharacterModel _model;
@@ -99,6 +132,7 @@ class SentenceDecoder {
     String raw, {
     required bool nineKey,
     bool prefixes = false,
+    T9ReadingConstraints? constraints,
   }) sync* {
     final dictionary = nineKey ? _digits : _letters;
     final longest = prefixes ? min(_maxLength, raw.length - 1) : raw.length;
@@ -109,6 +143,7 @@ class SentenceDecoder {
       var emitted = 0;
       for (final word in matches) {
         if (word.text.length < 2) continue;
+        if (constraints != null && !constraints.accepts(0, word.key)) continue;
         yield (text: word.text, key: word.key, score: word.score);
         if (++emitted == _beamWidth) break;
       }
@@ -206,6 +241,7 @@ class SentenceDecoder {
   List<ScoredSentence> decode(
     String raw, {
     required bool nineKey,
+    T9ReadingConstraints? constraints,
     String? context,
     WordBoost? boost,
     bool includePrefixes = false,
@@ -219,7 +255,11 @@ class SentenceDecoder {
       for (var end = start + 1; end <= limit; end++) {
         if (end < raw.length && suffixes[end].isEmpty) continue;
         final matches = dictionary[raw.substring(start, end)];
-        if (matches != null) suffixes[start].add((end, matches));
+        if (matches == null) continue;
+        final valid = constraints == null
+            ? matches
+            : matches.where((word) => constraints.accepts(start, word.key)).toList();
+        if (valid.isNotEmpty) suffixes[start].add((end, valid));
       }
     }
     if (raw.isEmpty || suffixes.first.isEmpty) return const [];

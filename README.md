@@ -9,8 +9,8 @@
 </p>
 
 <p align="center">
-  <strong><a href="https://github.com/KongValley/bitecss-ime/releases/latest/download/bitecss-ime-v2.3.1.apk">下载 Android 安装包</a></strong>
-  · <a href="https://github.com/KongValley/bitecss-ime/releases/tag/v2.3.1">v2.3.1 更新说明</a>
+  <strong><a href="https://github.com/KongValley/bitecss-ime/releases/latest/download/bitecss-ime-v2.4.0.apk">下载 Android 安装包</a></strong>
+  · <a href="https://github.com/KongValley/bitecss-ime/releases/tag/v2.4.0">v2.4.0 更新说明</a>
   · <a href="https://github.com/KongValley/bitecss-ime/releases">历史版本</a>
 </p>
 
@@ -29,29 +29,29 @@
 
 ## 安装与升级
 
-1. 在 **Android 7.0 及以上**设备上下载并安装 `bitecss-ime-v2.3.1.apk`。
+1. 在 **Android 7.0 及以上**设备上下载并安装 `bitecss-ime-v2.4.0.apk`。
 2. 打开 **bitecss-ime**，点击「系统设置」，在系统键盘列表中启用 **bitecss-ime**。
 3. 返回应用，点击「选择输入法」，选中 **bitecss-ime**。
 4. 在「输入测试区」输入 `nihao`，或切换到九宫格后输入 `64426`，按空格即可打出「你好」。
 
-**已安装 GitHub 版 v2.2.0 或 v2.3.0 的用户可以直接覆盖升级。** v2.3.1 使用 Release 模式构建，沿用 v2.2.0 的 Android Debug 签名证书。
+**已安装 GitHub 版 v2.2.0、v2.3.0 或 v2.3.1 的用户可以直接覆盖升级。** v2.4.0 使用 Release 模式构建，沿用 v2.2.0 的 Android Debug 签名证书。
 
 如果系统提示签名冲突，请先核对旧包来源。**卸载会清除个人词库、常用语、剪贴板历史和设置。**
 
 <details>
-<summary>核对 v2.3.1 安装包</summary>
+<summary>核对 v2.4.0 安装包</summary>
 
 | 项目 | 值 |
 | --- | --- |
-| [v2.3.1 安装包](https://github.com/KongValley/bitecss-ime/releases/download/v2.3.1/bitecss-ime-v2.3.1.apk) | `bitecss-ime-v2.3.1.apk`，约 62.9 MiB |
+| [v2.4.0 安装包](https://github.com/KongValley/bitecss-ime/releases/download/v2.4.0/bitecss-ime-v2.4.0.apk) | `bitecss-ime-v2.4.0.apk`，约 63.0 MiB |
 | 应用 ID | `com.example.android_ime_flutter` |
-| 版本 | `2.3.1`，版本代码 `6` |
+| 版本 | `2.4.0`，版本代码 `7` |
 | 支持的架构 | `arm64-v8a`、`armeabi-v7a`、`x86_64` |
 
-在 PowerShell 中进入下载目录，运行 `Get-FileHash .\bitecss-ime-v2.3.1.apk -Algorithm SHA256`，将结果与下面的 SHA-256 校验值比对。此值仅适用于 v2.3.1。
+在 PowerShell 中进入下载目录，运行 `Get-FileHash .\bitecss-ime-v2.4.0.apk -Algorithm SHA256`，将结果与下面的 SHA-256 校验值比对。此值仅适用于 v2.4.0。
 
 ```text
-0037a156e96db91766c4b560667e014d68588eb6b8f8772acbe52c6bed0496e
+29cbfb2047b19f8d6030b13ffe5d149b5dc3139de01ca11f542e5dac76d7d64b
 ```
 
 </details>
@@ -72,19 +72,20 @@
 | --- | --- |
 | 分步选词 | 输入 `nihaoma`，点选「你好」后，剩下的 `ma` 可以继续选字。 |
 | 手动分词 | 在 26 键输入 `xi` 后长按逗号，再输入 `an`，得到 `xi'an`。九宫格输入时点「分词」键。 |
-| 筛选九宫格读音 | 点左侧音节限定开头读音，再点一次取消。点「清除」清空当前草稿。 |
+| 筛选九宫格读音 | 输入 `23744`，左侧显示 `ce`、`a`、`b`、`c`。点选音节或首字母来筛选候选词，再点一次撤销。 |
 | 直接输入拼音 | 有草稿时按回车或切换中英文可提交拼音。九宫格的 `64426` 会提交 `nihao`。 |
 | 连着输入标点 | 如果首选只覆盖部分拼音，键盘会保留余下的字符。例如 `nihaow` 加逗号会提交 `你好w，`。 |
 | 输入数字 | 在 26 键首排字母上向上滑动或长按。也可以在「外观与输入」开启「独立数字行」。 |
+| 九宫格滑选字母 | 开启按键预览后，长按 2–9 键约 380 毫秒，左滑选大写、右滑选小写，松手输入高亮字符。原地松手输入数字。 |
 | 移动光标 | 没有拼音草稿时，在空格键上左右滑动。 |
 | 保存常用语 | 在设置页的「剪贴板与常用语」添加常用回复。打字时打开剪贴板，切换到「常用语」即可点选插入。 |
 | 删除选词记忆 | 长按已学习的候选词，确认删除。内置词仍可能出现。 |
 
 ### 自定义键盘
 
-- **外观与输入** 支持极简经典和复古像素两款皮肤，主题可选浅色、深色或跟随系统。
+- **外观与输入** 支持极简经典、复古像素和雅黑三款皮肤，主题可选浅色、深色或跟随系统。
 - **竖屏单手模式** 可将键盘靠左或靠右显示。点击侧边箭头恢复全宽。键盘有三档高度，竖屏可再微调 −24 至 +36 dp。
-- **反馈与动效** 可分别调整振动强度、按键音、按压动效和预览气泡。
+- **反馈与动效** 可分别调整振动强度、按键音、按压动效和预览气泡。轻点按键只在键帽上显示反馈，长按才会显示预览。
 
 ## 本地数据与隐私
 
@@ -107,7 +108,7 @@ GitHub 发布的 Release APK 不申请网络权限。**打字偏好学习和剪�
 
 ## 本地开发
 
-项目使用 Flutter 绘制键盘和设置页，Kotlin 实现 Android 输入法服务与本地存储。v2.3.1 使用 Flutter 3.47.6、Dart 3.13.5 和 JDK 21 构建。准备好 Flutter 与 Android SDK 后，在仓库根目录执行以下命令。
+项目使用 Flutter 绘制键盘和设置页，Kotlin 实现 Android 输入法服务与本地存储。v2.4.0 使用 Flutter 3.47.6、Dart 3.13.5 和 JDK 21 构建。准备好 Flutter 与 Android SDK 后，在仓库根目录执行以下命令。
 
 ```powershell
 flutter pub get

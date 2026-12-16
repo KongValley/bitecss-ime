@@ -265,7 +265,7 @@ void main() {
         tester.getCenter(find.text(held)), pointer: 1,
       );
       await tester.pump(const Duration(milliseconds: 20));
-      expect(find.text(held), findsNWidgets(2));
+      expect(find.text(held), findsOneWidget);
       await tester.tap(find.text('中/英'), pointer: 2);
       if (!sameFrame) {
         await tester.pump();
@@ -335,7 +335,7 @@ void main() {
     expect(find.text('*'), findsOneWidget);
   });
 
-  testWidgets('releasing an earlier finger keeps the held key preview', (tester) async {
+  testWidgets('overlapping quick taps type both letters without previews', (tester) async {
     const frame = Duration(microseconds: 8333);
     final controller = ImeController(bridge: _WidgetFakeBridge());
     addTearDown(controller.dispose);
@@ -344,14 +344,39 @@ void main() {
     ));
     final q = await tester.startGesture(tester.getCenter(find.text('Q')), pointer: 1);
     await tester.pump(frame);
+    expect(find.text('Q'), findsOneWidget);
     final w = await tester.startGesture(tester.getCenter(find.text('W')), pointer: 2);
     await q.up();
     await tester.pump(frame);
-    expect(find.text('W'), findsNWidgets(2));
+    expect(find.text('Q'), findsOneWidget);
+    expect(find.text('W'), findsOneWidget);
     await w.up();
     await tester.pumpAndSettle(frame);
     expect(find.text('W'), findsOneWidget);
     expect(controller.composingRaw, 'qw');
+  });
+
+  testWidgets('only the finger showing the long-press preview can dismiss it', (tester) async {
+    final bridge = _WidgetFakeBridge();
+    final controller = ImeController(bridge: bridge);
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(MaterialApp(
+      home: Align(child: KeyboardShell(controller: controller)),
+    ));
+    final q = await tester.startGesture(tester.getCenter(find.text('Q')), pointer: 1);
+    await tester.pump(const Duration(milliseconds: 380));
+    expect(find.text('1'), findsNWidgets(2));
+    final w = await tester.startGesture(tester.getCenter(find.text('W')), pointer: 2);
+    await tester.pump(const Duration(milliseconds: 380));
+    expect(find.text('1'), findsOneWidget);
+    expect(find.text('2'), findsNWidgets(2));
+    await q.up();
+    await tester.pump();
+    expect(find.text('2'), findsNWidgets(2));
+    await w.cancel();
+    await tester.pump();
+    expect(find.text('2'), findsOneWidget);
+    expect(bridge.committedTexts, ['1', '2']);
   });
 
   testWidgets('expanded T9 sentences show their endings and select the tapped text', (tester) async {
@@ -388,7 +413,7 @@ void main() {
     expect(controller.isComposing, isFalse);
   });
 
-  testWidgets('120 Hz preview frames keep the toolbar and adjacent keys stable', (tester) async {
+  testWidgets('120 Hz tap frames keep the toolbar and adjacent keys stable', (tester) async {
     const frame = Duration(microseconds: 8333);
     final controller = ImeController(bridge: _WidgetFakeBridge());
     addTearDown(controller.dispose);
@@ -402,7 +427,7 @@ void main() {
     final press = await tester.startGesture(tester.getCenter(find.text('Q')));
     await tester.pump(frame);
     await tester.pump(frame);
-    expect(find.text('Q'), findsNWidgets(2));
+    expect(find.text('Q'), findsOneWidget);
     expect(tester.widget(toolbar), same(originalBar));
     await press.up();
     await tester.pumpAndSettle(frame);
@@ -668,6 +693,107 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('T9 hold selects one letter or digit on release and cancels cleanly', (tester) async {
+    tester.view.physicalSize = const Size(320, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final bridge = _WidgetFakeBridge();
+    final controller = ImeController(bridge: bridge);
+    addTearDown(controller.dispose);
+    await controller.setLayoutMode(ImeLayoutMode.nineKey);
+    await tester.pumpWidget(MaterialApp(
+      home: Align(child: KeyboardShell(controller: controller)),
+    ));
+
+    final strip = find.byKey(const ValueKey('nine_key_choices'));
+    Future<TestGesture> hold(String letters) async {
+      final finger = await tester.startGesture(tester.getCenter(find.text(letters)));
+      await tester.pump(const Duration(milliseconds: 379));
+      expect(strip, findsNothing);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(tester.getRect(strip).left, greaterThanOrEqualTo(0));
+      expect(tester.getRect(strip).right, lessThanOrEqualTo(320));
+      return finger;
+    }
+
+    final drag = await hold('JKL');
+    final labels = find.descendant(of: strip, matching: find.byType(Text));
+    expect(tester.widgetList<Text>(labels).map((t) => t.data).join(), 'JKL5jkl');
+    await drag.moveBy(const Offset(-56, 0));
+    await tester.pump();
+    await drag.moveBy(const Offset(112, 0));
+    await tester.pump();
+    expect(bridge.committedTexts, isEmpty);
+    await drag.up();
+    await tester.pump();
+    expect(strip, findsNothing);
+    expect(bridge.committedTexts, ['k']);
+
+    final left = await hold('PQRS');
+    await left.moveBy(const Offset(-80, 0));
+    await left.up();
+    await tester.pump();
+    final right = await hold('WXYZ');
+    await right.moveBy(const Offset(80, 0));
+    await right.up();
+    await tester.pump();
+    expect(bridge.committedTexts, ['k', 'P', 'z']);
+
+    final direct = await hold('DEF');
+    final letter = find.descendant(of: strip, matching: find.text('E'));
+    await direct.moveTo(tester.getCenter(letter));
+    await direct.up();
+    await tester.pump();
+    expect(bridge.committedTexts.last, 'E');
+
+    final cancel = await hold('GHI');
+    await cancel.moveBy(const Offset(-30, 0));
+    await cancel.cancel();
+    await tester.pump();
+    expect(strip, findsNothing);
+    final digit = await hold('ABC');
+    await digit.moveBy(const Offset(7, 0));
+    await digit.up();
+    await tester.pumpAndSettle();
+    expect(bridge.committedTexts, ['k', 'P', 'z', 'E', '2']);
+    expect(controller.composingRaw, isEmpty);
+  });
+
+  testWidgets('T9 slide commits with the draft and stops on layout change', (tester) async {
+    final bridge = _WidgetFakeBridge();
+    final controller = ImeController(bridge: bridge);
+    addTearDown(controller.dispose);
+    await controller.setLayoutMode(ImeLayoutMode.nineKey);
+    await tester.pumpWidget(MaterialApp(
+      home: Align(child: KeyboardShell(controller: controller)),
+    ));
+
+    for (final digit in '23744'.split('')) {
+      await controller.onNineKeyDigit(digit);
+    }
+    await tester.pump();
+    final key = tester.getCenter(find.text('JKL'));
+    final first = await tester.startGesture(key);
+    await tester.pump(const Duration(milliseconds: 380));
+    await first.moveBy(const Offset(-28, 0));
+    await tester.pump();
+    expect(controller.composingRaw, '23744');
+    expect(bridge.committedTexts, isEmpty);
+    await first.up();
+    await tester.pumpAndSettle();
+    expect(bridge.committedTexts, ['测试L']);
+    expect(controller.composingRaw, isEmpty);
+
+    final second = await tester.startGesture(key);
+    await tester.pump(const Duration(milliseconds: 380));
+    await second.moveBy(const Offset(28, 0));
+    await controller.toggleLanguage();
+    await second.up();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('nine_key_choices')), findsNothing);
+    expect(bridge.committedTexts, ['测试L']);
+  });
+
   testWidgets('nine-key board finds 奉化 for fenghua and filters via syllable rail', (tester) async {
     final bridge = _WidgetFakeBridge();
     final controller = ImeController(bridge: bridge);
@@ -714,6 +840,164 @@ void main() {
     expect(bridge.committedTexts, ['奉化']);
     expect(controller.isComposing, isFalse);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('nine-key rail lets an then jian select 按键', (tester) async {
+    final bridge = _WidgetFakeBridge();
+    final controller = ImeController(bridge: bridge);
+    addTearDown(controller.dispose);
+    await tester.runAsync(() => controller.warmUpPinyinDictionary());
+    await controller.setLayoutMode(ImeLayoutMode.nineKey);
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Align(
+          alignment: Alignment.bottomCenter,
+          child: KeyboardShell(controller: controller),
+        ),
+      ),
+    ));
+    for (final digit in t9DigitsOf('anjian').split('')) {
+      await tester.tap(find.text(kT9DigitLetters[digit]!));
+      await tester.pump();
+    }
+    final rail = find.byKey(const ValueKey('nine_key_syllable_rail'));
+    expect(find.text('按键').hitTestable(), findsOneWidget);
+    for (final syllable in ['an', 'jian']) {
+      final option = find.descendant(of: rail, matching: find.text(syllable));
+      expect(option.hitTestable(), findsOneWidget);
+      await tester.tap(option);
+      await tester.pump();
+    }
+    expect(controller.composingDisplay, "an'jian");
+    expect(bridge.committedTexts, isEmpty);
+    await tester.tap(find.byKey(const ValueKey('expand_candidates')));
+    await tester.pumpAndSettle();
+    final panel = find.byType(ExpandedCandidateGrid);
+    Finder choice(String text) => find.descendant(of: panel, matching: find.text(text));
+    await tester.tap(choice('jian'));
+    await tester.pump();
+    expect(controller.t9LockedSyllable, 'an');
+    await tester.tap(choice('jian'));
+    await tester.pump();
+    expect(controller.t9LockedSyllable, "an'jian");
+    await tester.tap(choice('按键'));
+    await tester.pump();
+    expect(bridge.committedTexts, ['按键']);
+    expect(controller.isComposing, isFalse);
+  });
+
+  testWidgets('nine-key ceshi offers ce and every first-key initial', (tester) async {
+    tester.view.physicalSize = const Size(360, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final bridge = _WidgetFakeBridge();
+    final controller = ImeController(bridge: bridge);
+    addTearDown(controller.dispose);
+    await tester.runAsync(controller.warmUpPinyinDictionary);
+    await controller.setLayoutMode(ImeLayoutMode.nineKey);
+    await tester.pumpWidget(MaterialApp(
+      home: Align(child: KeyboardShell(controller: controller)),
+    ));
+    for (final digit in '23744'.split('')) {
+      await tester.tap(find.text(kT9DigitLetters[digit]!));
+      await tester.pump();
+    }
+
+    final rail = find.byKey(const ValueKey('nine_key_syllable_rail'));
+    Finder option(String text) =>
+        find.descendant(of: rail, matching: find.text(text));
+    expect(find.text("ce'shi'"), findsOneWidget);
+    expect(controller.composingDisplay, "ce'shi");
+    expect(controller.candidates.first.text, '测试');
+    expect(controller.t9LeadingSyllables, ['ce', 'a', 'b', 'c']);
+    for (final reading in ['ce', 'a', 'b', 'c']) {
+      expect(option(reading).hitTestable(), findsOneWidget);
+      await tester.tap(option(reading));
+      await tester.pumpAndSettle();
+      expect(controller.t9LockedSyllable, reading);
+      expect(controller.candidates, isNotEmpty);
+      expect(controller.candidates.map((c) => c.pinyinKey), everyElement(startsWith(reading)));
+      if (reading == 'b' || reading == 'c') {
+        expect(controller.candidates.map((c) => c.consumedLength), everyElement(1));
+      }
+      await tester.tap(option(reading));
+      await tester.pumpAndSettle();
+      expect(controller.t9LockedSyllable, isNull);
+    }
+    expect(bridge.committedTexts, isEmpty);
+    await tester.tap(find.text('测试'));
+    await tester.pumpAndSettle();
+    expect(bridge.committedTexts, ['测试']);
+  });
+
+  testWidgets('nine-key jianpin rail lets cs select initials', (tester) async {
+    tester.view.physicalSize = const Size(360, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final bridge = _WidgetFakeBridge();
+    final controller = ImeController(bridge: bridge);
+    addTearDown(controller.dispose);
+    await tester.runAsync(controller.warmUpPinyinDictionary);
+    await controller.setLayoutMode(ImeLayoutMode.nineKey);
+    await tester.pumpWidget(MaterialApp(
+      home: Align(
+        alignment: Alignment.bottomCenter,
+        child: KeyboardShell(controller: controller),
+      ),
+    ));
+    for (final digit in '27'.split('')) {
+      await tester.tap(find.text(kT9DigitLetters[digit]!));
+      await tester.pump();
+    }
+
+    final rail = find.byKey(const ValueKey('nine_key_syllable_rail'));
+    Finder option(String text) => find.descendant(of: rail, matching: find.text(text));
+    for (final initial in ['a', 'b', 'c']) {
+      expect(option(initial).hitTestable(), findsOneWidget);
+    }
+    await tester.tap(option('c'));
+    await tester.pump();
+    expect(controller.t9LockedSyllable, 'c');
+    expect(option('s').hitTestable(), findsOneWidget);
+    await tester.tap(option('s'));
+    await tester.pump();
+    expect(controller.t9LockedSyllable, "c's");
+    await tester.tap(option('s'));
+    await tester.pump();
+    expect(controller.t9LockedSyllable, 'c');
+    await tester.tap(option('s'));
+    await tester.pump();
+    expect(controller.candidates.map((item) => item.text), contains('测试'));
+    await tester.tap(find.text('测试'));
+    await tester.pump();
+    expect(bridge.committedTexts, ['测试']);
+  });
+
+  testWidgets('expanded T9 panel can close after filtering to few candidates', (tester) async {
+    final controller = ImeController(bridge: _WidgetFakeBridge());
+    addTearDown(controller.dispose);
+    await tester.runAsync(controller.warmUpPinyinDictionary);
+    await controller.setLayoutMode(ImeLayoutMode.nineKey);
+    for (final digit in t9DigitsOf('gei').split('')) {
+      await controller.onNineKeyDigit(digit);
+    }
+    await tester.pumpWidget(MaterialApp(
+      home: Align(child: KeyboardShell(controller: controller)),
+    ));
+    final toggle = find.byKey(const ValueKey('expand_candidates'));
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    final panel = find.byType(ExpandedCandidateGrid);
+    await tester.tap(find.descendant(of: panel, matching: find.text('gei')));
+    await tester.pumpAndSettle();
+    expect(controller.candidates.length, lessThanOrEqualTo(5));
+    expect(controller.t9LockedSyllable, 'gei');
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(panel, findsNothing);
+    expect(controller.composingDisplay, 'gei');
+    expect(find.byKey(const ValueKey('nine_key_syllable_rail')), findsOneWidget);
   });
 
   testWidgets('candidate bar resets scroll offset to 0 after partial candidate selection (kuluo -> 库洛)', (tester) async {
@@ -841,15 +1125,16 @@ void main() {
       Brightness.light,
     );
 
-    // Press edge keys `q` and `p` and verify preview bubble builds cleanly.
-    for (final keyLabel in ['Q', 'P']) {
+    for (final (keyLabel, alternate) in [('Q', '1'), ('P', '0')]) {
       final gesture = await tester.startGesture(
         tester.getCenter(find.text(keyLabel)),
       );
-      await tester.pump();
-      expect(find.text(keyLabel), findsNWidgets(2));
+      await tester.pump(const Duration(milliseconds: 380));
+      expect(find.text(keyLabel), findsOneWidget);
+      expect(find.text(alternate), findsNWidgets(2));
       await gesture.up();
       await tester.pump();
+      expect(find.text(alternate), findsOneWidget);
     }
 
     bridge.triggerTheme(true);
@@ -866,7 +1151,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('key press triggers immediate feedback on pointer down, long-press switches preview, and space scrub shows active feedback', (tester) async {
+  testWidgets('feedback is immediate, previews wait for long press, and space scrubs', (tester) async {
     final bridge = _WidgetFakeBridge();
     final controller = ImeController(bridge: bridge);
     addTearDown(controller.dispose);
@@ -888,10 +1173,12 @@ void main() {
     final downGesture = await tester.startGesture(qCenter);
     await tester.pump();
     expect(bridge.feedbacks, [ImeFeedbackType.standard]);
-    expect(find.text('Q'), findsNWidgets(2));
+    expect(find.text('Q'), findsOneWidget);
 
-    // Hold to trigger long-press hint '1': bubble switches to '1' and fires longPress feedback.
-    await tester.pump(const Duration(milliseconds: 420));
+    await tester.pump(const Duration(milliseconds: 379));
+    expect(find.text('1'), findsOneWidget);
+    expect(bridge.committedTexts, isEmpty);
+    await tester.pump(const Duration(milliseconds: 1));
     expect(bridge.feedbacks, [
       ImeFeedbackType.standard,
       ImeFeedbackType.longPress,
@@ -901,6 +1188,8 @@ void main() {
     expect(find.text('1'), findsNWidgets(2));
 
     await downGesture.up();
+    await tester.pump();
+    expect(find.text('1'), findsOneWidget);
     await tester.pumpAndSettle();
     // No duplicate feedback fired on release.
     expect(bridge.feedbacks, [
@@ -982,14 +1271,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.isDarkTheme, isTrue);
 
-    // Return to keyboard and verify typing + preview bubble + 9-key + clipboard.
+    // Return to the pixel keyboard and verify typing, 9-key and clipboard.
     await tester.tap(find.byKey(const ValueKey('skin_panel_back')));
     await tester.pumpAndSettle();
     expect(controller.layout, KeyboardLayout.zhQwerty);
 
     final gesture = await tester.startGesture(tester.getCenter(find.text('N')));
     await tester.pump();
-    expect(find.text('N'), findsNWidgets(2));
+    expect(find.text('N'), findsOneWidget);
     await gesture.up();
     await tester.pumpAndSettle();
     expect(controller.composingDisplay, 'n');
@@ -1039,10 +1328,10 @@ void main() {
     await tester.pump();
     expect(find.byKey(const ValueKey('private_session_dot')), findsOneWidget);
 
-    // Holding a key in password mode must NOT pop up a floating preview bubble.
     final gesture = await tester.startGesture(tester.getCenter(find.text('q')));
-    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 420));
     expect(find.text('q'), findsOneWidget);
+    expect(find.text('1'), findsOneWidget);
     await gesture.up();
     await tester.pump();
     expect(tester.takeException(), isNull);

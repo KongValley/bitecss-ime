@@ -712,6 +712,70 @@ void main() {
       },
     );
 
+    test('nine-key keeps jian locked after committing 按 separately', () async {
+      await controller.setLayoutMode(ImeLayoutMode.nineKey);
+      for (final digit in "26'5426".split('')) {
+        if (digit == "'") {
+          await controller.onNineKeySeparator();
+        } else {
+          await controller.onNineKeyDigit(digit);
+        }
+      }
+      await controller.toggleT9LockedSyllable('an');
+      expect(controller.t9LeadingSyllables, contains('jian'));
+      await controller.toggleT9LockedSyllable('jian');
+      expect(controller.t9LockedSyllable, "an'jian");
+      expect(controller.candidates.first.text, '按键');
+      await controller.selectCandidate(
+        controller.candidates.firstWhere((c) => c.text == '按'),
+      );
+      expect(controller.composingRaw, '5426');
+      expect(controller.t9LockedSyllable, 'jian');
+      await controller.selectCandidate(
+        controller.candidates.firstWhere((c) => c.text == '键'),
+      );
+      expect(bridge.committedTexts, ['按', '键']);
+      expect(controller.t9LockedSyllable, isNull);
+    });
+
+    test('nine-key can select c before typing s and keep it after deletion', () async {
+      await controller.setLayoutMode(ImeLayoutMode.nineKey);
+      await controller.onNineKeyDigit('2');
+      expect(controller.t9LeadingSyllables, containsAll(['a', 'b', 'c']));
+      await controller.toggleT9LockedSyllable('c');
+      expect(controller.candidates, isNotEmpty);
+      expect(controller.candidates.every((c) => c.pinyinKey.startsWith('c')), isTrue);
+      await controller.onNineKeyDigit('7');
+      await controller.toggleT9LockedSyllable('s');
+      expect(controller.t9LockedSyllable, "c's");
+      await controller.onBackspace();
+      expect(controller.t9LockedSyllable, 'c');
+      await controller.onNineKeySeparator();
+      await controller.onNineKeyDigit('7');
+      expect(controller.t9SyllableKeys, contains("c's"));
+      await controller.toggleT9LockedSyllable('s');
+      await controller.selectCandidate(
+        controller.candidates.firstWhere((c) => c.text == '测试'),
+      );
+      expect(bridge.committedTexts, ['测试']);
+      expect(controller.isComposing, isFalse);
+    });
+
+    test('nine-key backspace keeps the valid prefix of repeated locks', () async {
+      await controller.setLayoutMode(ImeLayoutMode.nineKey);
+      for (final digit in '6262'.split('')) {
+        await controller.onNineKeyDigit(digit);
+      }
+      await controller.toggleT9LockedSyllable('ma');
+      expect(controller.t9SyllableKeys, contains("ma'ma"));
+      await controller.toggleT9LockedSyllable("ma'ma");
+      expect(controller.t9LockedSyllable, "ma'ma");
+      await controller.onBackspace();
+      expect(controller.t9LockedSyllable, 'ma');
+      await controller.onNineKeyDigit('2');
+      expect(controller.t9SyllableKeys, contains("ma'ma"));
+    });
+
     test('portrait sizing and one-hand preferences round trip', () {
       const settings = ImeSettings(
         handMode: ImeHandMode.right,

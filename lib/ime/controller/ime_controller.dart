@@ -77,7 +77,7 @@ class ImeController extends ChangeNotifier {
   List<PinyinCandidate> _candidates = const [];
   PinyinCandidate? _forgetTarget;
   int _candidateRevision = 0;
-  List<String> _t9LeadingSyllables = const [];
+  List<String> _t9SyllableKeys = const [];
   String? _t9LockedSyllable;
   List<ClipboardItem> _clipboardItems = const [];
   List<QuickPhrase> _phrases = const [];
@@ -112,7 +112,10 @@ class ImeController extends ChangeNotifier {
   List<PinyinCandidate> get candidates => _candidates;
   PinyinCandidate? get forgetTarget => _forgetTarget;
   int get candidateRevision => _candidateRevision;
-  List<String> get t9LeadingSyllables => List.unmodifiable(_t9LeadingSyllables);
+  List<String> get t9SyllableKeys => _t9SyllableKeys;
+  List<String> get t9LeadingSyllables => List.unmodifiable(
+    _t9SyllableKeys.map((key) => key.split("'").last),
+  );
   String? get t9LockedSyllable => _t9LockedSyllable;
   List<String> get recentEmojis =>
       _canLearnTyping ? List.unmodifiable(_recentEmojis) : _defaultRecentEmojis;
@@ -365,7 +368,7 @@ class ImeController extends ChangeNotifier {
     _composingDisplay = '';
     _candidates = const [];
     _candidateRevision += 1;
-    _t9LeadingSyllables = const [];
+    _t9SyllableKeys = const [];
     _t9LockedSyllable = null;
     _candidatesExpanded = false;
     if (resetSelections) {
@@ -400,7 +403,7 @@ class ImeController extends ChangeNotifier {
     if (_composingRaw.isEmpty) {
       _composingDisplay = '';
       _candidates = const [];
-      _t9LeadingSyllables = const [];
+      _t9SyllableKeys = const [];
       _t9LockedSyllable = null;
       _candidatesExpanded = false;
       return;
@@ -419,22 +422,26 @@ class ImeController extends ChangeNotifier {
       _composingDisplay =
           decoded.display.isNotEmpty ? decoded.display : _composingRaw;
       _candidates = decoded.candidates;
-      _t9LeadingSyllables = decoded.leadingSyllables;
-      if (_t9LockedSyllable != null &&
-          !_t9LeadingSyllables.contains(_t9LockedSyllable)) {
-        _t9LockedSyllable = null;
-      }
+      _t9LockedSyllable = decoded.lockedKey;
+      _t9SyllableKeys = _syllableOptions(decoded);
       return;
     }
-    _t9LeadingSyllables = const [];
+    _t9SyllableKeys = const [];
     _t9LockedSyllable = null;
-    final seg = segmentPinyin(_composingRaw);
-    _composingDisplay =
-        seg.displayText.isNotEmpty ? seg.displayText : _composingRaw;
     _candidates = _pinyinEngine.query(
       _composingRaw,
       contextWord: contextWord,
     );
+    final first = _candidates.firstOrNull;
+    if (first != null &&
+        first.isPhrase &&
+        first.consumedLength == _composingRaw.length &&
+        first.pinyinKey.replaceAll("'", '') == _composingRaw.replaceAll("'", '')) {
+      _composingDisplay = first.pinyinKey;
+    } else {
+      final display = segmentPinyin(_composingRaw).displayText;
+      _composingDisplay = display.isNotEmpty ? display : _composingRaw;
+    }
   }
 
   void _persistSelection(
@@ -540,7 +547,10 @@ class ImeController extends ChangeNotifier {
       _clearComposingLocal(resetSelections: candidate == null);
     } else {
       _composingRaw = remaining;
-      _t9LockedSyllable = null;
+      final selectedKey = candidate!.pinyinKey;
+      _t9LockedSyllable = lock != null && lock.startsWith("$selectedKey'")
+          ? lock.substring(selectedKey.length + 1)
+          : null;
       _candidatesExpanded = false;
       _hostHasComposing = false;
       _updatePinyinState();
@@ -729,15 +739,53 @@ class ImeController extends ChangeNotifier {
     await _refreshDraft();
   }
 
-  /// Locks or unlocks a leading Pinyin syllable filter on the 9-key board
-  /// (e.g. choosing `feng` over `deng` for digits `3364...`).
+  // Full keys distinguish undoing a lock from adding a repeated syllable.
+  List<String> _syllableOptions(T9DecodeResult decoded) {
+    final lock = decoded.lockedKey;
+    if (lock == null) return List.unmodifiable(decoded.leadingSyllables);
+    final next = decoded.nextSyllables.map((syllable) => "$lock'$syllable");
+    if (lock.length == 1 && !kValidPinyinSyllables.contains(lock)) {
+      return List.unmodifiable([
+        lock,
+        ...next,
+        ...decoded.leadingSyllables.where(
+          (s) => s != lock && !decoded.nextSyllables.contains(s),
+        ),
+      ]);
+    }
+    // Keep a quick switch between competing first readings (feng / deng).
+    final alternatives = lock.contains("'")
+        ? const <String>[]
+        : decoded.leadingSyllables.where(
+            (s) => s != lock && !decoded.nextSyllables.contains(s),
+          );
+    return List.unmodifiable([
+      lock,
+      ...next.take(1),
+      ...alternatives.take(1),
+      ...next.skip(1),
+      ...alternatives.skip(1),
+    ]);
+  }
+
+  /// Tap the highlighted reading to undo just the last selected syllable.
   Future<void> toggleT9LockedSyllable(
     String syllable, {
     bool triggerFeedback = true,
   }) async {
     _triggerFeedbackIfNeeded(triggerFeedback, ImeFeedbackType.function);
     if (_layout != KeyboardLayout.zhNineKey || _composingRaw.isEmpty) return;
-    _t9LockedSyllable = _t9LockedSyllable == syllable ? null : syllable;
+    final lock = _t9LockedSyllable;
+    if (lock != null && lock == syllable) {
+      final separator = lock.lastIndexOf("'");
+      _t9LockedSyllable = separator < 0 ? null : lock.substring(0, separator);
+    } else if (lock != null && _t9SyllableKeys.contains("$lock'$syllable")) {
+      _t9LockedSyllable = "$lock'$syllable";
+    } else if (_t9SyllableKeys.contains(syllable)) {
+      _t9LockedSyllable = syllable;
+    } else {
+      return;
+    }
     await _refreshDraft();
   }
 

@@ -715,6 +715,7 @@ const Map<String, List<String>> kTier1PinyinPhrases = {
   "ping'guo": ['苹果'],
   "gu'ge": ['谷歌'],
   "jian'pan": ['键盘'],
+  "an'jian": ['按键', '案件', '安检'],
   "da'zi": ['打字'],
   "pin'yin": ['拼音'],
   "zhong'wen": ['中文'],

@@ -4,10 +4,18 @@ import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import '../../shared/ime_settings.dart';
 import '../controller/ime_controller.dart';
 import '../pinyin/pinyin_engine.dart';
+import '../pinyin/pinyin_syllables.dart';
 import 'clipboard_popup.dart';
 import 'ime_theme.dart';
 
-/// Top row of the keyboard: candidates while composing, tool row otherwise.
+/// Reserve both lines before typing so the keys stay under the user's fingers.
+double _toolbarHeight(ImeController controller) {
+  if (!controller.isPinyinBoard && !controller.isComposing) {
+    return ImeKeyboardTheme.toolbarHeight;
+  }
+  return controller.isLandscape ? 54 : 66;
+}
+
 class CandidateBar extends StatelessWidget {
   const CandidateBar({
     super.key,
@@ -22,7 +30,7 @@ class CandidateBar extends StatelessWidget {
     final target = controller.forgetTarget;
     if (target != null) {
       return SizedBox(
-        height: ImeKeyboardTheme.toolbarHeight,
+        height: _toolbarHeight(controller),
         child: Row(
           children: [
             const SizedBox(width: 12),
@@ -35,7 +43,7 @@ class CandidateBar extends StatelessWidget {
             ),
             TextButton(
               onPressed: () => controller.requestForget(null),
-              child: const Text('取消'),
+              child: Text('取消', style: TextStyle(color: theme.keyFg)),
             ),
             TextButton(
               key: const ValueKey('forget_confirm'),
@@ -116,7 +124,7 @@ class _PinyinToolbar extends StatelessWidget {
       ),
     ];
     return SizedBox(
-      height: ImeKeyboardTheme.toolbarHeight,
+      height: _toolbarHeight(controller),
       child: IconTheme(
         data: IconThemeData(color: theme.keyFg, size: 25),
         child: Row(
@@ -163,157 +171,152 @@ class _ComposingBar extends StatelessWidget {
   final ImeController controller;
   final ImeKeyboardTheme theme;
 
+  String get _pinyinLabel {
+    final text = controller.composingDisplay;
+    if (controller.layout != KeyboardLayout.zhNineKey || text.endsWith("'")) {
+      return text;
+    }
+    final last = text.substring(text.lastIndexOf("'") + 1);
+    final complete = kValidPinyinSyllables.contains(last);
+    return complete || controller.composingRaw.endsWith("'") ? "$text'" : text;
+  }
+
   @override
   Widget build(BuildContext context) {
     final candidates = controller.candidates;
-    final radius = BorderRadius.circular(theme.chipBorderRadius);
-
-    return Container(
-      decoration: BoxDecoration(
-        color: theme.toolbarBg,
-        border: theme.isPixel
-            ? Border(
-                bottom: BorderSide(color: theme.divider, width: 1.5),
-              )
-            : null,
-      ),
+    final expanded = controller.candidatesExpanded;
+    final landscape = controller.isLandscape;
+    return Material(
+      color: theme.toolbarBg,
       child: SizedBox(
-        height: ImeKeyboardTheme.toolbarHeight,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8),
-          child: Row(
-            children: [
-              // Pinyin segmentation capsule.
-              Container(
-                constraints: const BoxConstraints(maxWidth: 150),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                margin: const EdgeInsets.only(right: 8),
-                decoration: BoxDecoration(
-                  color: theme.chipBg,
-                  borderRadius: radius,
-                  border: Border.all(
-                    color: theme.chipBorder,
-                    width: theme.isPixel ? 1.6 : 0.8,
-                  ),
-                ),
-                child: SingleChildScrollView(
-                  key: ValueKey(controller.candidateRevision),
-                  scrollDirection: Axis.horizontal,
-                  reverse: true,
-                  child: Text(
-                    controller.composingDisplay,
-                    maxLines: 1,
-                    style: TextStyle(
-                      color: theme.accentKeyBg,
-                      fontSize: theme.isPixel ? 14.5 : 13.5,
-                      fontFamily: theme.keyFontFamily,
-                      fontWeight:
-                          theme.isPixel ? FontWeight.w500 : FontWeight.w600,
-                      letterSpacing: 0.2,
+        height: _toolbarHeight(controller),
+        child: Column(
+          children: [
+            SizedBox(
+              height: landscape ? 21 : 26,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: SingleChildScrollView(
+                    key: ValueKey(controller.candidateRevision),
+                    scrollDirection: Axis.horizontal,
+                    reverse: true,
+                    child: Text(
+                      _pinyinLabel,
+                      maxLines: 1,
+                      style: TextStyle(
+                        color: theme.keyFg,
+                        fontSize: landscape ? 15 : 17,
+                        fontFamily: theme.keyFontFamily,
+                        height: 1.1,
+                      ),
                     ),
                   ),
                 ),
               ),
-              Expanded(
-                child: candidates.isEmpty
-                    ? Align(
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          controller.composingRaw,
-                          style: TextStyle(
-                            color: theme.secondaryFg,
-                            fontSize: 15,
-                          ),
+            ),
+            Expanded(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(child: _buildCandidates(candidates)),
+                  if (expanded || candidates.length > 5)
+                    SizedBox(
+                      width: 44,
+                      child: IconButton(
+                        key: const ValueKey('expand_candidates'),
+                        tooltip: expanded ? '收起候选词' : '展开候选词',
+                        padding: EdgeInsets.zero,
+                        iconSize: 30,
+                        color: theme.keyFg,
+                        onPressed: controller.toggleCandidatesExpanded,
+                        icon: Icon(
+                          expanded
+                              ? Icons.keyboard_arrow_up_rounded
+                              : Icons.chevron_right_rounded,
                         ),
-                      )
-                    : ListView.builder(
-                        key: ValueKey<int>(controller.candidateRevision),
-                        scrollDirection: Axis.horizontal,
-                        // A new keystroke replaces this list before most
-                        // offscreen chips are ever scrolled into view.
-                        scrollCacheExtent: const ScrollCacheExtent.pixels(80),
-                        itemCount: candidates.length,
-                        itemBuilder: (context, index) {
-                          final item = candidates[index];
-                          return _CandidateChip(
-                            candidate: item,
-                            isPrimary: index == 0,
-                            theme: theme,
-                            onTap: () => controller.selectCandidate(item),
-                            onLongPress: controller.canForget(item)
-                                ? () => controller.requestForget(item)
-                                : null,
-                          );
-                        },
                       ),
+                    ),
+                ],
               ),
-              if (candidates.length > 5)
-                Padding(
-                  padding: const EdgeInsets.only(left: 4),
-                  child: _RoundIconButton(
-                    key: const ValueKey('expand_candidates'),
-                    icon: controller.candidatesExpanded
-                        ? Icons.keyboard_arrow_up_rounded
-                        : Icons.keyboard_arrow_down_rounded,
-                    theme: theme,
-                    onTap: controller.toggleCandidatesExpanded,
-                  ),
-                ),
-            ],
+            ),
+            if (theme.isPixel)
+              Divider(height: 1.5, thickness: 1.5, color: theme.divider),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCandidates(List<PinyinCandidate> candidates) {
+    if (candidates.isEmpty) {
+      if (controller.composingRaw == controller.composingDisplay) {
+        return const SizedBox.shrink();
+      }
+      return Align(
+        alignment: Alignment.centerLeft,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          child: Text(
+            controller.composingRaw,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: theme.secondaryFg, fontSize: 15),
           ),
         ),
+      );
+    }
+    return ListView.builder(
+      key: ValueKey(controller.candidateRevision),
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      scrollDirection: Axis.horizontal,
+      scrollCacheExtent: const ScrollCacheExtent.pixels(80),
+      itemCount: candidates.length,
+      itemBuilder: (context, index) => _CandidateOption(
+        controller: controller,
+        candidate: candidates[index],
       ),
     );
   }
 }
 
-class _CandidateChip extends StatelessWidget {
-  const _CandidateChip({
+class _CandidateOption extends StatelessWidget {
+  const _CandidateOption({
+    required this.controller,
     required this.candidate,
-    required this.isPrimary,
-    required this.theme,
-    required this.onTap,
-    this.onLongPress,
+    this.inGrid = false,
   });
 
+  final ImeController controller;
   final PinyinCandidate candidate;
-  final bool isPrimary;
-  final ImeKeyboardTheme theme;
-  final VoidCallback onTap;
-  final VoidCallback? onLongPress;
+  final bool inGrid;
+
+  static const double gridFontSize = 16;
 
   @override
   Widget build(BuildContext context) {
-    final radius = BorderRadius.circular(theme.chipBorderRadius);
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 7),
-      child: Material(
-        color: isPrimary ? theme.candidatePrimaryBg : Colors.transparent,
-        borderRadius: radius,
-        child: InkWell(
-          onTap: onTap,
-          onLongPress: onLongPress,
-          borderRadius: radius,
-          child: Container(
-            alignment: Alignment.center,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            decoration: isPrimary && theme.isPixel
-                ? BoxDecoration(
-                    borderRadius: radius,
-                    border: Border.all(
-                      color: theme.chipBorder,
-                      width: 1.5,
-                    ),
-                  )
-                : null,
-            child: Text(
-              candidate.text,
-              style: TextStyle(
-                fontSize: isPrimary ? 17 : 16,
-                fontWeight: isPrimary ? FontWeight.w700 : FontWeight.w500,
-                color: isPrimary ? theme.candidatePrimaryFg : theme.keyFg,
-              ),
+    final theme = controller.theme;
+    return InkWell(
+      onTap: () => controller.selectCandidate(candidate),
+      onLongPress: controller.canForget(candidate)
+          ? () => controller.requestForget(candidate)
+          : null,
+      overlayColor: WidgetStatePropertyAll(theme.functionKeyRipple),
+      borderRadius: BorderRadius.circular(theme.chipBorderRadius),
+      child: Center(
+        child: Padding(
+          padding: inGrid
+              ? const EdgeInsets.all(6)
+              : const EdgeInsets.symmetric(horizontal: 18),
+          child: Text(
+            candidate.text,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: inGrid ? gridFontSize : 20,
+              fontWeight: FontWeight.w400,
+              color: theme.keyFg,
+              height: 1.2,
             ),
           ),
         ),
@@ -341,7 +344,7 @@ class _IdleToolbar extends StatelessWidget {
         !controller.editor.prefersEnglish &&
         !controller.editor.isNumber;
 
-    return Container(
+    return DecoratedBox(
       decoration: BoxDecoration(
         color: theme.toolbarBg,
         border: theme.isPixel
@@ -351,7 +354,7 @@ class _IdleToolbar extends StatelessWidget {
             : null,
       ),
       child: SizedBox(
-        height: ImeKeyboardTheme.toolbarHeight,
+        height: _toolbarHeight(controller),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 6),
           child: Row(
@@ -628,42 +631,6 @@ class _ToolbarButton extends StatelessWidget {
   }
 }
 
-class _RoundIconButton extends StatelessWidget {
-  const _RoundIconButton({
-    super.key,
-    required this.icon,
-    required this.onTap,
-    required this.theme,
-  });
-
-  final IconData icon;
-  final VoidCallback onTap;
-  final ImeKeyboardTheme theme;
-
-  @override
-  Widget build(BuildContext context) {
-    final ShapeBorder shape = theme.isPixel
-        ? RoundedRectangleBorder(
-            borderRadius: BorderRadius.zero,
-            side: BorderSide(color: theme.functionKeyBorder, width: 1.5),
-          )
-        : const CircleBorder();
-    return SizedBox(
-      width: 34,
-      height: 34,
-      child: Material(
-        color: theme.functionKeyBg,
-        shape: shape,
-        child: InkWell(
-          customBorder: shape,
-          onTap: onTap,
-          child: Icon(icon, size: 20, color: theme.keyFg),
-        ),
-      ),
-    );
-  }
-}
-
 /// Full-height candidate grid shown while composing.
 class ExpandedCandidateGrid extends StatelessWidget {
   const ExpandedCandidateGrid({
@@ -678,9 +645,10 @@ class ExpandedCandidateGrid extends StatelessWidget {
     final theme = controller.theme;
     final candidates = controller.candidates;
     final filterRadius = BorderRadius.circular(theme.isPixel ? 0 : 10);
-    final showSyllableFilter = controller.layout == KeyboardLayout.zhNineKey &&
-        controller.t9LeadingSyllables.length > 1;
+    final syllables = controller.t9SyllableKeys;
     final lockedSyllable = controller.t9LockedSyllable;
+    final showSyllableFilter = controller.layout == KeyboardLayout.zhNineKey &&
+        (syllables.length > 1 || lockedSyllable != null);
 
     return Container(
       color: theme.backdrop,
@@ -691,17 +659,23 @@ class ExpandedCandidateGrid extends StatelessWidget {
             SizedBox(
               height: 32,
               child: ListView.separated(
+                key: ValueKey((controller.composingRaw, lockedSyllable)),
                 scrollDirection: Axis.horizontal,
-                itemCount: controller.t9LeadingSyllables.length,
+                itemCount: syllables.length,
                 separatorBuilder: (context, index) => const SizedBox(width: 6),
                 itemBuilder: (context, index) {
-                  final syl = controller.t9LeadingSyllables[index];
+                  final syl = syllables[index];
                   final selected = syl == lockedSyllable;
                   return Material(
-                    color: selected ? theme.accentKeyBg : theme.functionKeyBg,
+                    color: selected
+                        ? theme.selectedSyllableBg
+                        : theme.functionKeyBg,
                     borderRadius: filterRadius,
                     child: InkWell(
                       borderRadius: filterRadius,
+                      overlayColor: WidgetStatePropertyAll(
+                        theme.functionKeyRipple,
+                      ),
                       onTap: () => controller.toggleT9LockedSyllable(syl),
                       child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -716,13 +690,13 @@ class ExpandedCandidateGrid extends StatelessWidget {
                             : null,
                         child: Center(
                           child: Text(
-                            syl,
+                            syl.split("'").last,
                             style: TextStyle(
                               fontSize: 13.5,
                               fontFamily: theme.keyFontFamily,
                               fontWeight:
                                   selected ? FontWeight.w700 : FontWeight.w500,
-                              color: selected ? theme.accentKeyFg : theme.keyFg,
+                              color: theme.keyFg,
                             ),
                           ),
                         ),
@@ -741,7 +715,9 @@ class ExpandedCandidateGrid extends StatelessWidget {
                 final width = constraints.maxWidth;
                 final columns = ((width + gap) / (96 + gap)).ceil();
                 final cellWidth = (width + gap) / columns - gap;
-                final em = MediaQuery.textScalerOf(context).scale(16);
+                final em = MediaQuery.textScalerOf(context).scale(
+                  _CandidateOption.gridFontSize,
+                );
                 final border = theme.isPixel ? theme.keyBorderWidth : 0.8;
                 final textWidth = cellWidth - 12 - 2 * border;
                 bool fitsCell(int index) =>
@@ -774,7 +750,7 @@ class ExpandedCandidateGrid extends StatelessWidget {
                         for (var i = row.start; i < row.start + row.count; i++)
                           SizedBox(
                             width: row.fullWidth ? width : cellWidth,
-                            child: _buildCandidate(candidates[i], i == 0, theme),
+                            child: _buildCandidate(candidates[i], theme),
                           ),
                       ],
                     );
@@ -820,19 +796,15 @@ class ExpandedCandidateGrid extends StatelessWidget {
     );
   }
 
-  Widget _buildCandidate(
-    PinyinCandidate candidate,
-    bool isPrimary,
-    ImeKeyboardTheme theme,
-  ) {
+  Widget _buildCandidate(PinyinCandidate candidate, ImeKeyboardTheme theme) {
     final radius = BorderRadius.circular(theme.chipBorderRadius);
     return Container(
       constraints: const BoxConstraints(minHeight: 46),
       decoration: BoxDecoration(
-        color: isPrimary ? theme.candidatePrimaryBg : theme.keyBg,
+        color: theme.keyBg,
         borderRadius: radius,
         border: Border.all(
-          color: isPrimary ? theme.chipBorder : theme.keyBorder,
+          color: theme.keyBorder,
           width: theme.isPixel ? theme.keyBorderWidth : 0.8,
         ),
         boxShadow: theme.hardKeyShadow
@@ -842,26 +814,10 @@ class ExpandedCandidateGrid extends StatelessWidget {
       child: Material(
         color: Colors.transparent,
         borderRadius: radius,
-        child: InkWell(
-          onTap: () => controller.selectCandidate(candidate),
-          onLongPress: controller.canForget(candidate)
-              ? () => controller.requestForget(candidate)
-              : null,
-          borderRadius: radius,
-          child: Center(
-            child: Padding(
-              padding: const EdgeInsets.all(6),
-              child: Text(
-                candidate.text,
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: isPrimary ? FontWeight.w700 : FontWeight.w500,
-                  color: isPrimary ? theme.candidatePrimaryFg : theme.keyFg,
-                ),
-              ),
-            ),
-          ),
+        child: _CandidateOption(
+          controller: controller,
+          candidate: candidate,
+          inGrid: true,
         ),
       ),
     );

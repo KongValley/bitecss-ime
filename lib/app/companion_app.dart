@@ -1149,7 +1149,7 @@ class _CompanionHomePageState extends State<CompanionHomePage>
           _SwitchRow(
             name: 'preview',
             title: '按键放大预览气泡',
-            subtitle: '按下字符弹出气泡，长按高亮切换备选符号',
+            subtitle: '长按预览备选字符，九宫格可左右滑动选择大小写字母或数字',
             value: _settings.keyPreviewEnabled,
             onChanged: (value) => _updateSettings(
               _settings.copyWith(keyPreviewEnabled: value),
